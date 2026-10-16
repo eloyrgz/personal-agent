@@ -18,6 +18,7 @@ class FakeResponse:
 class FakeAsyncClient:
     responses: list[FakeResponse] = []
     calls = 0
+    last_kwargs: dict = {}
 
     def __init__(self, *args, **kwargs):
         pass
@@ -30,6 +31,7 @@ class FakeAsyncClient:
 
     async def post(self, *args, **kwargs):
         type(self).calls += 1
+        type(self).last_kwargs = kwargs
         return type(self).responses.pop(0)
 
 
@@ -70,6 +72,25 @@ class RouterTests(unittest.TestCase):
 
         self.assertEqual(error.exception.status_code, 400)
         self.assertEqual(FakeAsyncClient.calls, 1)
+
+    def test_call_training_coach_forwards_configured_api_key(self):
+        FakeAsyncClient.responses = [FakeResponse(200, {"reply": "ok"})]
+        FakeAsyncClient.calls = 0
+        FakeAsyncClient.last_kwargs = {}
+
+        with (
+            patch.object(app, "COACH_API_KEY", "coach-secret"),
+            patch.object(app.httpx, "AsyncClient", FakeAsyncClient),
+        ):
+            result = asyncio.run(
+                app.call_training_coach("training question", "conversation-1", [], [])
+            )
+
+        self.assertEqual(result, "ok")
+        self.assertEqual(
+            FakeAsyncClient.last_kwargs["headers"],
+            {"Authorization": "Bearer coach-secret"},
+        )
 
 
 async def _no_sleep(_seconds):

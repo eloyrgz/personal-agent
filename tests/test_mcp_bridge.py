@@ -22,6 +22,26 @@ class McpBridgeAuthTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
 
+    def test_mcp_allows_unauthenticated_requests_when_token_is_empty(self):
+        scope = {
+            "type": "http",
+            "method": "GET",
+            "path": "/mcp",
+            "headers": [],
+        }
+
+        async def pass_through(_request):
+            return Response(status_code=204)
+
+        with patch.object(mcp_bridge, "MCP_BRIDGE_TOKEN", ""):
+            response = asyncio.run(
+                mcp_bridge.BearerTokenMiddleware(mcp_bridge.app).dispatch(
+                    Request(scope), pass_through
+                )
+            )
+
+        self.assertEqual(response.status_code, 204)
+
     def test_mcp_requires_configured_bearer_token(self):
         with patch.object(mcp_bridge, "MCP_BRIDGE_TOKEN", "secret"):
             missing = asyncio.run(request("GET", "/mcp"))

@@ -4,10 +4,11 @@ import os
 import re
 import time
 import uuid
+from pathlib import Path
 from typing import Any
 
 import httpx
-from dotenv import load_dotenv
+from dotenv import dotenv_values, load_dotenv
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 
@@ -24,6 +25,9 @@ OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
 OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
 OPENAI_BASE_URL = os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1")
 TRAINING_COACH_URL = os.getenv("TRAINING_COACH_URL", "http://127.0.0.1:8000/chat")
+COACH_API_KEY = os.getenv("COACH_API_KEY") or dotenv_values(
+    Path(__file__).resolve().parent / "training-coach-agent" / ".env"
+).get("COACH_API_KEY", "")
 HOME_ASSISTANT_URL = os.getenv("HOME_ASSISTANT_URL", "http://homeassistant.local:8123")
 HOME_ASSISTANT_TOKEN = os.getenv("HOME_ASSISTANT_TOKEN")
 HOME_ASSISTANT_LANGUAGE = os.getenv("HOME_ASSISTANT_LANGUAGE", "es")
@@ -268,8 +272,9 @@ async def call_training_coach(
     if facts:
         payload["context"] = f"Known facts about the user, recalled from memory:\n{format_facts(facts)}"
 
+    headers = {"Authorization": f"Bearer {COACH_API_KEY}"} if COACH_API_KEY else {}
     async with httpx.AsyncClient(timeout=120.0) as client:
-        response = await client.post(TRAINING_COACH_URL, json=payload)
+        response = await client.post(TRAINING_COACH_URL, headers=headers, json=payload)
 
     if response.status_code != 200:
         raise HTTPException(
