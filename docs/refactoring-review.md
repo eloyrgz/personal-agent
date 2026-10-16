@@ -59,6 +59,28 @@ Acceptance:
 - README setup instructions distinguish tracked units from externally managed
   units.
 
+### P1: Claude MCP connector authentication
+
+Claude's remote MCP connector expects OAuth, while the bridge currently supports
+only an optional static `MCP_BRIDGE_TOKEN`. The local `.env` temporarily leaves
+that token empty so Claude can connect; this makes the public `/mcp` endpoint
+unauthenticated.
+
+Action:
+
+- Implement OAuth-compatible authentication in the bridge, or place an
+  OAuth-aware proxy in front of it that validates Claude's access token and
+  forwards requests using the bridge's internal bearer token.
+- Restore a non-empty `MCP_BRIDGE_TOKEN` after the temporary Claude test and
+  keep `/mcp` protected until OAuth is available.
+
+Acceptance:
+
+- Claude can connect and list/call MCP tools through OAuth.
+- Requests without valid authorization receive HTTP 401; `/health` remains
+  public.
+- `./stack.sh check` succeeds with authentication enabled.
+
 ### Completed: API resource cleanup
 
 `training-coach-agent/api.py` closes `coach_tools.memory` during FastAPI
@@ -128,7 +150,9 @@ with bounded exponential backoff, while client errors remain non-retryable.
 
 The MCP bridge enforces `MCP_BRIDGE_TOKEN` when configured, keeps `/health`
 public, and the stack protocol check loads `.env` so it authenticates
-consistently with the systemd service.
+consistently with the systemd service. For temporary Claude testing, the local
+`.env` currently leaves the token empty, so `/mcp` is unauthenticated; see the
+P1 OAuth follow-up above.
 
 ## Nice-to-Have Backlog
 

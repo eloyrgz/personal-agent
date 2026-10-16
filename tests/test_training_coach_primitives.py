@@ -1,6 +1,7 @@
 import asyncio
 import sys
 import unittest
+from datetime import date
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -49,8 +50,89 @@ class SyncPipelineHelperTests(unittest.TestCase):
         )
         self.assertIsNone(TrainingDataPipeline._extract_host("not-a-uri"))
 
+    def test_sync_daily_wellness_maps_intervals_fields(self):
+        pipeline = TrainingDataPipeline.__new__(TrainingDataPipeline)
+        pipeline.athlete_id = "i123"
+        pipeline.icu_client = MagicMock()
+        pipeline.icu_client._get.return_value = [
+            {
+                "id": "2026-10-07",
+                "tempWeight": True,
+                "weight": 73.0,
+                "steps": 8450,
+                "restingHR": 49,
+                "sleepSecs": 25200,
+                "sleepScore": 82,
+                "avgSleepingHR": 45,
+            },
+            {
+                "id": "2026-10-08",
+                "tempWeight": True,
+                "steps": 8600,
+                "restingHR": 48,
+                "sleepSecs": 23400,
+                "sleepScore": 75,
+                "avgSleepingHR": 47,
+            },
+            {"id": "not-a-date", "steps": 10},
+            {"steps": 20},
+        ]
+        pipeline.db_conn = MagicMock()
+        cursor = MagicMock()
+        context = MagicMock()
+        context.__enter__.return_value = cursor
+        pipeline.db_conn.cursor.return_value = context
+
+        count = pipeline.sync_daily_wellness(
+            date.fromisoformat("2026-10-01"),
+            date.fromisoformat("2026-10-08"),
+        )
+
+        self.assertEqual(count, 2)
+        pipeline.icu_client._get.assert_called_once_with(
+            "/api/v1/athlete/i123/wellness",
+            params={"oldest": "2026-10-01", "newest": "2026-10-08"},
+        )
+        self.assertEqual(
+            cursor.execute.call_args_list[0].args[1],
+            (date.fromisoformat("2026-10-07"), 73.0, 8450, 49, 25200, 82, 45),
+        )
+        self.assertEqual(
+            cursor.execute.call_args_list[1].args[1],
+            (date.fromisoformat("2026-10-08"), None, 8600, 48, 23400, 75, 47),
+        )
+        pipeline.db_conn.commit.assert_called_once()
+
 
 class ActivityMemoryTests(unittest.TestCase):
+    def test_get_daily_wellness_returns_values_by_date(self):
+        memory = SupabaseAgentMemory.__new__(SupabaseAgentMemory)
+        cursor = MagicMock()
+        cursor.fetchall.return_value = [{
+            "wellness_date": "2026-10-07",
+            "weight_kg": 73.0,
+            "steps": 8450,
+            "resting_hr": 49,
+            "sleep_seconds": 25200,
+            "sleep_score": 82,
+            "avg_sleep_hr": 45,
+        }]
+        cursor_context = MagicMock()
+        cursor_context.__enter__.return_value = cursor
+        memory._cursor = MagicMock(return_value=cursor_context)
+
+        result = memory.get_daily_wellness(
+            date.fromisoformat("2026-10-05"),
+            date.fromisoformat("2026-10-11"),
+        )
+
+        self.assertEqual(result["2026-10-07"]["sleep_seconds"], 25200)
+        self.assertIn("FROM daily_wellness", cursor.execute.call_args.args[0])
+        self.assertEqual(
+            cursor.execute.call_args.args[1],
+            (date.fromisoformat("2026-10-05"), date.fromisoformat("2026-10-11")),
+        )
+
     def test_get_activity_by_id_queries_exact_intervals_id(self):
         memory = SupabaseAgentMemory.__new__(SupabaseAgentMemory)
         cursor = MagicMock()

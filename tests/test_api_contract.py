@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import os
 import sys
 import unittest
@@ -202,6 +203,13 @@ class ApiContractTests(unittest.TestCase):
         self.assertEqual(request["json"]["subject"], "Resumen de entrenamiento: Semana 40")
         self.assertEqual(request["json"]["html"], "<strong>Semana</strong>")
         self.assertEqual(request["json"]["text"], "Recap text")
+        icon_attachments = request["json"]["attachments"]
+        attachments_by_id = {item["content_id"]: item for item in icon_attachments}
+        self.assertIn("mdi-sport-shoe-55c9f0", attachments_by_id)
+        self.assertEqual(len(attachments_by_id), 13)
+        self.assertTrue(
+            base64.b64decode(attachments_by_id["mdi-sport-shoe-55c9f0"]["content"]).startswith(b"\x89PNG")
+        )
 
     def test_weekly_recap_email_has_structured_workout_and_health_sections(self):
         activities = [{
@@ -297,16 +305,16 @@ class ApiContractTests(unittest.TestCase):
         self.assertIn("Puntuación del sueño · escala de 0 a 100", html_content)
         self.assertIn("Lo más importante", html_content)
         self.assertIn("Recomendaciones para la próxima semana", html_content)
-        for icon in ("activity", "clock", "run", "bike", "moon", "heart"):
+        for icon in ("activity", "clock", "run", "sport-shoe", "bike", "moon", "heart"):
             self.assertIn(f"data-icon='{icon}'", html_content)
-        self.assertIn("&#x25F7;", html_content)
-        self.assertIn("&#x2197;", html_content)
-        self.assertIn("&#x2661;", html_content)
+        self.assertIn("src='cid:mdi-sport-shoe-55c9f0'", html_content)
+        self.assertIn("src='cid:mdi-clock-55c9f0'", html_content)
+        self.assertIn("src='cid:mdi-heart-55d9ad'", html_content)
         self.assertNotIn("<svg", html_content)
-        self.assertNotIn("&#x1F", html_content)
+        self.assertNotIn("&#x223F;", html_content)
         self.assertIn("Sueño mejorando", html_content)
         self.assertIn("&lt;controlada&gt;", html_content)
-        self.assertIn("padding:11px;background:#1b3331;border-radius:8px", html_content)
+        self.assertIn("padding:14px;background:#1b3331;border-radius:8px", html_content)
         self.assertNotIn("border-left:3px solid", html_content)
         self.assertIn("★ RECUPERACIÓN · Priorizar el descanso", text_content)
         self.assertNotIn("PRIORIDAD", html_content)
