@@ -13,7 +13,125 @@ from injury_agent import _extract_medical_history_signals, _extract_symptom_sign
 from sync_pipeline import TrainingDataPipeline
 from agent_memory import SupabaseAgentMemory
 import coach_tools
+import activity_analysis
+import plan_tools
 from activity_notifications import ActivityNotificationWorker, format_activity_summary
+
+
+class RunningLibraryToolTests(unittest.TestCase):
+    def setUp(self):
+        self.db = MagicMock()
+        self.db.fetchall.return_value = [
+            ("run-rf5", "RF5 Foundation", "Foundation", 45, "Easy", "Base fitness")
+        ]
+        self.client = MagicMock()
+        self.client.get_workouts.return_value = [
+            {"id": 1, "folder_id": 99, "name": "RF5 Wrong folder", "type": "Run"},
+            {"id": 2, "folder_id": 42, "name": "RF05 Foundation", "type": "Run",
+             "moving_time": 2700, "description": " 3x ",
+             "workout_doc": {"steps": [{"reps": 3, "text": "repeat 3x"}]}},
+        ]
+        self.client.create_events_bulk.return_value = [{"id": 123}]
+        self.enterContext(patch.object(plan_tools, "_get_db", return_value=self.db))
+        self.enterContext(patch.object(plan_tools.IntervalsClient, "from_env", return_value=self.client))
+        self.enterContext(patch.dict("os.environ", {"INTERVALS_WORKOUT_FOLDER_ID": "42"}))
+
+    def test_search_returns_only_matches_from_configured_folder(self):
+        results = plan_tools.search_running_workouts.invoke({"query": "RF5"})
+
+        self.assertEqual(results[0]["workout_uid"], "run-rf5")
+        self.assertEqual(results[0]["intervals_workout_id"], 2)
+        self.client.create_events_bulk.assert_not_called()
+        self.db.close.assert_called_once()
+
+    def test_schedule_preserves_library_structure_and_uses_requested_date(self):
+        result = plan_tools.schedule_running_workout.invoke({
+            "workout_uid": "run-rf5", "target_date": "2026-10-20",
+        })
+
+        self.assertEqual(result["status"], "scheduled")
+        event = self.client.create_events_bulk.call_args.args[0][0]
+        self.assertEqual(event["name"], "RF05 Foundation")
+        self.assertEqual(event["start_date_local"], "2026-10-20T00:00:00")
+        self.assertEqual(event["moving_time"], 2700)
+        self.assertEqual(event["description"], "3x")
+        self.assertEqual(event["workout_doc"]["steps"][0]["text"], "3x")
+        self.assertEqual(event["external_id"], "running_run-rf5_2026-10-20")
+        self.assertTrue(self.client.create_events_bulk.call_args.kwargs["upsert"])
+
+    def test_search_applies_parameterized_metadata_filters(self):
+        plan_tools.search_running_workouts.invoke({
+            "query": "RF5", "workout_type": "Foundation", "duration_max": 45,
+        })
+
+        sql, params = self.db.fetchall.call_args.args
+        self.assertIn("workout_type ILIKE %s", sql)
+        self.assertIn("duration_minutes <= %s", sql)
+        self.assertEqual(params, ("%RF5%", "%Foundation%", 45.0))
+
+    def test_schedule_refuses_missing_or_ambiguous_running_match(self):
+        for remotes in (
+            self.client.get_workouts.return_value[:1],
+            self.client.get_workouts.return_value[1:] * 2,
+            [{"id": 3, "folder_id": 42, "name": "RF5 Foundation", "type": "Ride"}],
+        ):
+            with self.subTest(remotes=remotes):
+                self.client.get_workouts.return_value = remotes
+                result = plan_tools.schedule_running_workout.invoke({
+                    "workout_uid": "run-rf5", "target_date": "2026-10-20",
+                })
+                self.assertIn("error", result)
+                self.client.create_events_bulk.assert_not_called()
+
+    def test_schedule_refuses_unknown_local_workout(self):
+        self.db.fetchall.return_value = []
+
+        result = plan_tools.schedule_running_workout.invoke({
+            "workout_uid": "unknown", "target_date": "2026-10-20",
+        })
+
+        self.assertIn("error", result)
+        self.client.create_events_bulk.assert_not_called()
+        self.db.close.assert_called_once()
+
+    def test_schedule_refuses_invalid_date_or_folder(self):
+        result = plan_tools.schedule_running_workout.invoke({
+            "workout_uid": "run-rf5", "target_date": "2026-02-30",
+        })
+        self.assertIn("error", result)
+        with patch.dict("os.environ", {"INTERVALS_WORKOUT_FOLDER_ID": ""}):
+            result = plan_tools.search_running_workouts.invoke({})
+        self.assertIn("error", result[0])
+        self.client.create_events_bulk.assert_not_called()
+        self.db.fetchall.assert_not_called()
+
+    def test_schedule_reports_api_failure_without_confirmation(self):
+        self.client.create_events_bulk.side_effect = plan_tools.IntervalsAPIError("unavailable")
+
+        result = plan_tools.schedule_running_workout.invoke({
+            "workout_uid": "run-rf5", "target_date": "2026-10-20",
+        })
+
+        self.assertIn("error", result)
+        self.assertNotIn("status", result)
+
+    def test_search_escapes_like_wildcards(self):
+        plan_tools.search_running_workouts.invoke({"query": "100%_run"})
+
+        params = self.db.fetchall.call_args.args[1]
+        self.assertEqual(params, ("%100\\%\\_run%",))
+
+    def test_schedule_refuses_timezone_offset_time(self):
+        result = plan_tools.schedule_running_workout.invoke({
+            "workout_uid": "run-rf5", "target_date": "2026-10-20", "time_of_day": "08:00+02:00",
+        })
+
+        self.assertIn("error", result)
+        self.client.create_events_bulk.assert_not_called()
+
+    def test_running_tools_are_exposed_to_chat_agent(self):
+        self.assertIn(plan_tools.search_running_workouts, plan_tools.PLAN_TOOLS)
+        self.assertIn(plan_tools.schedule_running_workout, plan_tools.PLAN_TOOLS)
 
 
 class InjurySignalTests(unittest.TestCase):
@@ -316,6 +434,115 @@ class ActivityRpeTests(unittest.TestCase):
         self.assertTrue(result["intervals_icu_updated"])
         self.assertTrue(result["local_db_updated"])
         self.assertEqual(result["activity"], "Morning Run")
+
+
+class ActivityAnalysisTests(unittest.TestCase):
+    @staticmethod
+    def _run_data():
+        # 2 km steady run at 4 m/s; HR rises in the second half; one 10 m climb in km 2.
+        n = 500
+        streams = {
+            "time": list(range(n)),
+            "distance": [i * 4.0 for i in range(n)],
+            "velocity_smooth": [4.0] * n,
+            "heartrate": [140] * 250 + [154] * 250,
+            "cadence": [85] * n,
+            "altitude": [100.0] * 260 + [100.0 + min(i, 10) for i in range(240)],
+        }
+        detail = {
+            "id": "i42", "type": "Run", "name": "Tempo", "distance": 1996.0,
+            "moving_time": 500, "average_speed": 4.0, "average_heartrate": 147,
+            "average_cadence": 85, "icu_hr_zones": [130, 150, 170], "icu_hr_zone_times": [0, 250, 250],
+        }
+        intervals = {"icu_intervals": [
+            {"type": "WORK", "moving_time": 500, "distance": 1996, "average_speed": 4.0,
+             "average_heartrate": 147, "average_cadence": 85, "average_gradient": 0.005},
+        ]}
+        return detail, streams, intervals
+
+    def test_summary_derives_splits_drift_and_running_cadence(self):
+        result = activity_analysis.summarize_activity(*self._run_data())
+
+        self.assertEqual(result["overview"]["pace"], "4:10/km")
+        self.assertEqual(result["overview"]["avg_cadence_spm"], 170)
+        self.assertEqual(result["split_unit"], "km")
+        self.assertEqual([s["distance_m"] for s in result["splits"]], [996, 1000])
+        self.assertEqual([s["elev_gain_m"] for s in result["splits"]], [0, 10])
+        self.assertEqual(result["halves"]["hr_drift_pct"], 10.0)
+        self.assertEqual(result["halves"]["aerobic_decoupling_pct"], 9.1)
+        self.assertEqual(result["hr_zones"][1]["pct"], 50.0)
+        self.assertEqual(result["intervals"][0]["avg_gradient_pct"], 0.5)
+
+    def test_summary_uses_time_splits_without_distance(self):
+        streams = {"time": list(range(1800)), "heartrate": [90] * 1800}
+        result = activity_analysis.summarize_activity({"type": "WeightTraining"}, streams, {})
+
+        self.assertEqual(result["split_unit"], "5 min")
+        self.assertEqual(len(result["splits"]), 6)
+        self.assertNotIn("pace", result["overview"])
+
+    def test_altimeter_noise_below_threshold_is_not_climbing(self):
+        increments = activity_analysis._climb_increments([100.0, 101.0, 100.0, 101.0, 100.0])
+        self.assertEqual(sum(g for g, _ in increments), 0)
+
+    def test_fetch_uses_public_client_methods(self):
+        client = MagicMock()
+        client.get_activity.return_value = {"id": "i9"}
+        client.get_activity_streams.return_value = [{"type": "heartrate", "data": [120, 121]}]
+        client.get_activity_intervals.return_value = {"icu_intervals": []}
+
+        detail, streams, intervals = activity_analysis.fetch_activity_data(client, "i9")
+
+        client.get_activity_streams.assert_called_once_with("i9", activity_analysis.STREAM_TYPES)
+        self.assertEqual(detail["id"], "i9")
+        self.assertEqual(streams, {"heartrate": [120, 121]})
+        self.assertEqual(intervals, {"icu_intervals": []})
+
+    def test_tool_picks_named_activity_and_lists_others(self):
+        client = MagicMock()
+        client.get_activities.return_value = [
+            {"id": "i1", "name": "Morning Weight Training", "type": "WeightTraining", "moving_time": 2300},
+            {"id": "i2", "name": "Lunch Run", "type": "Run", "moving_time": 1900},
+        ]
+        detail, streams, intervals = self._run_data()
+        with (
+            patch.object(coach_tools.IntervalsClient, "from_env", return_value=client),
+            patch.object(coach_tools, "fetch_activity_data", return_value=(detail, streams, intervals)) as fetch,
+        ):
+            result = coach_tools.analyze_activity.invoke({"target_date": "2026-10-21", "activity_name": "run"})
+
+        fetch.assert_called_once_with(client, "i2")
+        self.assertEqual(result["other_activities_same_day"][0]["activity_id"], "i1")
+
+    def test_tool_reports_when_activity_name_hint_matches_nothing(self):
+        client = MagicMock()
+        client.get_activities.return_value = [
+            {"id": "i1", "name": "Morning Weight Training", "type": "WeightTraining", "moving_time": 2300},
+        ]
+        detail, streams, intervals = self._run_data()
+        with (
+            patch.object(coach_tools.IntervalsClient, "from_env", return_value=client),
+            patch.object(coach_tools, "fetch_activity_data", return_value=(detail, streams, intervals)),
+        ):
+            result = coach_tools.analyze_activity.invoke({"target_date": "2026-10-21", "activity_name": "swim"})
+
+        self.assertIn("No activity matched 'swim'", result["note"])
+
+    def test_tool_handles_no_activities_and_api_errors(self):
+        client = MagicMock()
+        with patch.object(coach_tools.IntervalsClient, "from_env", return_value=client):
+            client.get_activities.return_value = []
+            empty = coach_tools.analyze_activity.invoke({"target_date": "2026-10-21"})
+            client.get_activities.side_effect = coach_tools.IntervalsAPIError("down")
+            failed = coach_tools.analyze_activity.invoke({"target_date": "2026-10-21"})
+
+        self.assertIn("No recorded activities", empty["error"])
+        self.assertIn("Failed to fetch activities", failed["error"])
+
+    def test_tool_rejects_malformed_activity_id(self):
+        with patch.object(coach_tools.IntervalsClient, "from_env", return_value=MagicMock()):
+            result = coach_tools.analyze_activity.invoke({"activity_id": "../athlete/i1"})
+        self.assertIn("Invalid activity ID", result["error"])
 
 
 class ActivityNotificationWorkerTests(unittest.TestCase):
