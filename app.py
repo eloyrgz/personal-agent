@@ -1,5 +1,6 @@
 import asyncio
 from contextlib import asynccontextmanager
+import logging
 import os
 import re
 import time
@@ -48,6 +49,34 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="Personal Agent Router", lifespan=lifespan)
+logger = logging.getLogger("uvicorn.error.personal_agent_router")
+
+
+def log_stage_latency(request_id: str, stage: str, started_at: float) -> None:
+    logger.info(
+        "chat_stage_latency request_id=%r stage=%s latency_ms=%.3f",
+        request_id,
+        stage,
+        (time.perf_counter() - started_at) * 1000,
+    )
+
+
+@app.middleware("http")
+async def log_chat_latency(request: Request, call_next):
+    if request.method != "POST" or request.url.path != "/v1/chat/completions":
+        return await call_next(request)
+
+    started_at = time.perf_counter()
+    request_id = request.headers.get("X-Request-ID") or str(uuid.uuid4())
+    request.state.request_id = request_id
+    try:
+        return await call_next(request)
+    finally:
+        logger.info(
+            "chat_completions request_id=%r latency_ms=%.3f",
+            request_id,
+            (time.perf_counter() - started_at) * 1000,
+        )
 
 
 def detect_route(message: str) -> str:
@@ -260,7 +289,11 @@ async def call_openai(messages: list[dict]) -> str:
 
 
 async def call_training_coach(
-    message: str, conversation_id: str, history: list[dict], facts: list[dict]
+    message: str,
+    conversation_id: str,
+    history: list[dict],
+    facts: list[dict],
+    request_id: str | None = None,
 ) -> str:
     # Send the shared cross-route history + recalled facts so the coach sees
     # the same memory as the general route instead of only its own turns.
@@ -273,6 +306,8 @@ async def call_training_coach(
         payload["context"] = f"Known facts about the user, recalled from memory:\n{format_facts(facts)}"
 
     headers = {"Authorization": f"Bearer {COACH_API_KEY}"} if COACH_API_KEY else {}
+    if request_id:
+        headers["X-Request-ID"] = request_id
     async with httpx.AsyncClient(timeout=120.0) as client:
         response = await client.post(TRAINING_COACH_URL, headers=headers, json=payload)
 
@@ -378,16 +413,30 @@ async def call_home_assistant(message: str, conversation_id: str) -> str:
     return speech or "Home Assistant no devolvió una respuesta."
 
 
-async def remember_facts(conversation_id: str, user_message: str, assistant_reply: str) -> None:
+async def remember_facts(
+    conversation_id: str,
+    user_message: str,
+    assistant_reply: str,
+    request_id: str | None = None,
+) -> None:
     """Extract and persist durable facts from a conversation turn (any route).
 
     Runs as a background task so it never adds latency to the user-facing
     response; failures are logged and otherwise swallowed.
     """
     try:
-        facts = await extract_facts(user_message, assistant_reply)
+        started_at = time.perf_counter()
+        try:
+            facts = await extract_facts(user_message, assistant_reply)
+        finally:
+            if request_id:
+                log_stage_latency(request_id, "background_fact_extraction", started_at)
+
+        started_at = time.perf_counter()
         for fact in facts:
             memory.save_fact(fact, conversation_id=conversation_id)
+        if request_id:
+            log_stage_latency(request_id, "background_fact_storage", started_at)
     except Exception as exc:
         print(f"personal-agent: fact extraction/storage failed: {exc}")
 
@@ -450,10 +499,17 @@ async def chat_completions(request: dict, http_request: Request) -> dict[str, An
 
     user_message = str(user_message)
     conversation_id = resolve_conversation_id(request, http_request.headers, messages, "personal-agent")
+    request_id = getattr(http_request.state, "request_id", None)
+    if not request_id:
+        request_id = http_request.headers.get("X-Request-ID") or str(uuid.uuid4())
 
     # Prior turns (all routes) from persistent memory; fall back to the
     # history Open WebUI resends if persistence is disabled.
-    history = memory.get_recent_messages(conversation_id, limit=MEMORY_HISTORY_LIMIT)
+    started_at = time.perf_counter()
+    try:
+        history = memory.get_recent_messages(conversation_id, limit=MEMORY_HISTORY_LIMIT)
+    finally:
+        log_stage_latency(request_id, "history_retrieval", started_at)
     if not history:
         history = [
             {"role": m["role"], "content": str(m.get("content", ""))}
@@ -464,23 +520,55 @@ async def chat_completions(request: dict, http_request: Request) -> dict[str, An
     # Route on the latest message only, so the conversation can switch between
     # agents; the LLM fallback uses recent context to keep topic-less follow-ups
     # (e.g. "y el desnivel?") on the previous agent.
-    route = detect_route(user_message)
-    if route == "general":
-        recent_context = "\n".join(f"{turn['role']}: {turn['content']}" for turn in history[-6:])
-        route = await classify_route_via_llm(user_message, recent_context)
+    started_at = time.perf_counter()
+    try:
+        route = detect_route(user_message)
+        if route == "general":
+            recent_context = "\n".join(f"{turn['role']}: {turn['content']}" for turn in history[-6:])
+            route = await classify_route_via_llm(user_message, recent_context)
+    finally:
+        log_stage_latency(request_id, "classification", started_at)
 
-    facts = memory.search_facts(user_message)
-    memory.log_message(conversation_id, "user", user_message, route=route)
+    started_at = time.perf_counter()
+    try:
+        facts = memory.search_facts(user_message)
+    finally:
+        log_stage_latency(request_id, "semantic_search_and_embedding", started_at)
+
+    started_at = time.perf_counter()
+    try:
+        memory.log_message(conversation_id, "user", user_message, route=route)
+    finally:
+        log_stage_latency(request_id, "memory_store_user", started_at)
 
     if route == "training":
-        response_text = await call_training_coach(user_message, conversation_id, history, facts)
+        started_at = time.perf_counter()
+        try:
+            response_text = await call_training_coach(
+                user_message, conversation_id, history, facts, request_id=request_id
+            )
+        finally:
+            log_stage_latency(request_id, "training_coach", started_at)
     elif route == "home":
-        home_command = await rewrite_home_command(user_message, history)
-        response_text = await call_home_assistant(home_command, conversation_id)
+        started_at = time.perf_counter()
+        try:
+            home_command = await rewrite_home_command(user_message, history)
+        finally:
+            log_stage_latency(request_id, "home_command_rewrite", started_at)
+
+        started_at = time.perf_counter()
+        try:
+            response_text = await call_home_assistant(home_command, conversation_id)
+        finally:
+            log_stage_latency(request_id, "home_assistant", started_at)
     else:
         try:
             openai_messages = build_general_messages(user_message, history, facts)
-            response_text = await call_openai(openai_messages)
+            started_at = time.perf_counter()
+            try:
+                response_text = await call_openai(openai_messages)
+            finally:
+                log_stage_latency(request_id, "openai_response", started_at)
         except HTTPException as exc:
             print(f"personal-agent: general route failed: {exc.detail}")
             response_text = (
@@ -488,10 +576,16 @@ async def chat_completions(request: dict, http_request: Request) -> dict[str, An
                 "Intenta de nuevo en un momento."
             )
 
-    memory.log_message(conversation_id, "assistant", response_text, route=route)
+    started_at = time.perf_counter()
+    try:
+        memory.log_message(conversation_id, "assistant", response_text, route=route)
+    finally:
+        log_stage_latency(request_id, "memory_store_assistant", started_at)
 
     # Fire-and-forget: never block the response on fact extraction.
-    asyncio.create_task(remember_facts(conversation_id, user_message, response_text))
+    asyncio.create_task(
+        remember_facts(conversation_id, user_message, response_text, request_id)
+    )
 
     return {
         "id": f"chatcmpl-{uuid.uuid4()}",

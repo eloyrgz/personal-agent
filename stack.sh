@@ -64,6 +64,12 @@ check_http() {
 
 check_mcp_tools() {
     local python="$SCRIPT_DIR/training-coach-agent/.venv313/bin/python"
+    if [[ -z "${MCP_BRIDGE_TOKEN:-}" ]]; then
+        printf 'FAIL   MCP protocol check: MCP_BRIDGE_TOKEN is empty; set it in .env to use authenticated MCP tools\n'
+        result=1
+        return
+    fi
+
     if [[ ! -x "$python" ]]; then
         printf 'FAIL   MCP protocol check: missing Python environment at %s\n' "$python"
         result=1
@@ -90,9 +96,20 @@ async def main():
             await session.initialize()
             tools = await session.list_tools()
             names = {tool.name for tool in tools.tools}
-            if "ask_personal_agent" not in names:
-                raise RuntimeError("ask_personal_agent is missing from the MCP tool list")
-            print("OK     MCP protocol: initialized; ask_personal_agent is available")
+            required = {
+                "get_latest_metrics",
+                "query_activities",
+                "analyze_activity",
+                "get_scheduled_workouts",
+                "search_running_workouts",
+                "search_ntc_workouts",
+            }
+            missing = required - names
+            if missing:
+                raise RuntimeError(f"Direct MCP tools are missing: {', '.join(sorted(missing))}")
+            if "ask_personal_agent" in names:
+                raise RuntimeError("The LLM-backed ask_personal_agent tool must not be exposed over MCP")
+            print(f"OK     MCP protocol: initialized; {len(names)} direct tools are available")
 
 asyncio.run(main())
 PY
