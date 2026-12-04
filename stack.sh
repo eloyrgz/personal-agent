@@ -11,6 +11,7 @@ if [[ -f "$SCRIPT_DIR/.env" ]]; then
 fi
 
 services=(training-coach-api.service personal-agent-router.service training-coach-bridge.service training-coach-telegram.service personal-agent-mcp-bridge.service)
+external_services=(personal-agent-router.service training-coach-bridge.service training-coach-telegram.service)
 
 wait_for_health() {
     local name=$1 url=$2
@@ -26,7 +27,23 @@ wait_for_health() {
 }
 
 check_service() {
-    local service=$1
+    local service=$1 load_state
+    if ! load_state=$(systemctl --user show --property=LoadState --value "$service" 2>/dev/null); then
+        printf 'FAIL   service %-38s could not query unit (check the systemd user manager)\n' "$service"
+        result=1
+        return
+    fi
+
+    if [[ "$load_state" == "not-found" ]]; then
+        if [[ " ${external_services[*]} " == *" $service "* ]]; then
+            printf 'FAIL   service %-38s not installed (externally managed; install it on this host)\n' "$service"
+        else
+            printf 'FAIL   service %-38s not installed (tracked unit; follow README Local setup)\n' "$service"
+        fi
+        result=1
+        return
+    fi
+
     if systemctl --user is-active --quiet "$service"; then
         printf 'OK     service %-38s active\n' "$service"
     else
@@ -46,7 +63,7 @@ check_http() {
 }
 
 check_mcp_tools() {
-    local python="$SCRIPT_DIR/.venv/bin/python"
+    local python="$SCRIPT_DIR/training-coach-agent/.venv313/bin/python"
     if [[ ! -x "$python" ]]; then
         printf 'FAIL   MCP protocol check: missing Python environment at %s\n' "$python"
         result=1
