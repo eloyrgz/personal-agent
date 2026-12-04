@@ -128,16 +128,65 @@ caller does not provide one.
 
 ## MCP Bridge
 
-Base URL: `http://127.0.0.1:8102`
+Local base URL: `http://127.0.0.1:8102`
+
+Remote MCP URL: `https://webui.err-hass.duckdns.org/mcp`
 
 - `GET /health` is public and returns the service status.
-- `/mcp` exposes the `ask_personal_agent` tool.
-- When `MCP_BRIDGE_TOKEN` is configured, `/mcp` requires
-  `Authorization: Bearer <MCP_BRIDGE_TOKEN>`.
+- `/mcp` is the MCP Streamable HTTP endpoint. It exposes tools directly; it
+  does not expose `ask_personal_agent` or forward tool calls through the
+  LLM-backed Personal Agent router.
+- Remote clients such as ChatGPT and Claude authenticate using OAuth
+  authorization code with PKCE. The bridge supports dynamic client
+  registration. The public endpoint must use HTTPS, with the MCP and OAuth
+  routes forwarded to port 8102 by the reverse proxy.
+- OAuth discovery and authorization routes include
+  `/.well-known/oauth-authorization-server`,
+  `/.well-known/oauth-protected-resource/mcp`, `/register`, `/authorize`,
+  `/token`, and `/oauth/consent`.
+- The owner login uses `MCP_OAUTH_USERNAME` (default `owner`) and
+  `MCP_OAUTH_PASSWORD`. If the password is unset, `MCP_BRIDGE_TOKEN` is used
+  instead. OAuth access tokens expire after one hour; refresh tokens expire
+  after 30 days and rotate when used. OAuth client and token state is stored in
+  the local SQLite database configured by `MCP_OAUTH_DB_PATH` (default
+  `~/.local/state/personal-agent/mcp-oauth.sqlite3`); token values are stored
+  as hashes.
+- Local clients may authenticate with
+  `Authorization: Bearer <MCP_BRIDGE_TOKEN>` when that token is configured.
+  `/health` remains public.
 
-The bridge accepts a tool message and forwards it to the Personal Agent
-OpenAI-compatible endpoint. The stack check verifies that the tool is
-advertised and that the configured token works.
+### Direct MCP tools
+
+The bridge publishes the following tools from the Training Coach, plan, and
+NTC tool modules:
+
+- **Training Coach:** `get_latest_metrics`, `query_activities`,
+  `query_wellness`, `search_training_logs`, `get_personal_bests`,
+  `get_volume_summary`, `get_ctl_trend`, `get_sport_breakdown`,
+  `get_rest_days`, `compare_periods`, `get_streak`, `add_training_note`,
+  `get_scheduled_workouts`, `delete_scheduled_workout`,
+  `compare_planned_vs_actual`, `analyze_activity`, `log_rpe`,
+  `get_medical_background`.
+- **Plan management:** `search_running_workouts`,
+  `schedule_running_workout`, `list_blueprints`, `generate_training_plan`,
+  `list_plans`, `get_plan_summary`, `push_plan_to_intervals`, `delete_plan`.
+- **NTC workouts:** `search_ntc_workouts`, `schedule_ntc_workout`,
+  `suggest_ntc_workout`.
+
+`query_wellness` reads Supabase wellness data directly without an LLM call. It
+requires inclusive `start_date` and `end_date` values in `YYYY-MM-DD` format;
+`metrics` is optional and accepts `weight_kg`, `steps`, `resting_hr`,
+`sleep_seconds`, `sleep_score`, and `avg_sleep_hr` (all metrics by default).
+`group_by` accepts `day`, `week`, or `month` and defaults to `day`. The tool
+returns daily records, units, an overall summary, and grouped per-metric
+averages, minima, maxima, and days with data. Null values are excluded from
+statistics, while zero is treated as data. Weeks start on Monday; groups
+contain only records in the requested interval, and periods without records
+are omitted. Invalid arguments and database failures are reported as errors
+rather than empty results.
+
+The `./stack.sh check` command verifies authenticated MCP initialization and
+checks for the required direct tools without sending a prompt to an LLM.
 
 ## Error Handling
 

@@ -54,14 +54,27 @@ systemctl --user list-unit-files \
   training-coach-telegram.service
 ```
 
-Set `MCP_BRIDGE_TOKEN` in `.env` to a long random secret. ChatGPT and Claude MCP
-clients can use the OAuth flow. The owner login is `MCP_OAUTH_USERNAME` (default
-`owner`) plus `MCP_OAUTH_PASSWORD`; if that is unset, the bridge token is used
-as the password. `/health` remains public, while `/mcp` requires a valid OAuth
-access token or the static bearer token. The MCP server exposes the Training
-Coach, plan-management, and NTC tools directly; it does not route user queries
-through the LLM-backed Personal Agent. The router remains available for
-Open WebUI and autonomous workflows.
+Set `MCP_BRIDGE_TOKEN` in `.env` to a long random secret. Configure a separate
+`MCP_OAUTH_PASSWORD` for owner login; if it is unset, the bridge token is used
+as the password. The username is `MCP_OAUTH_USERNAME` (default `owner`).
+`/health` is public. MCP requests require OAuth authorization or, for local
+clients, `Authorization: Bearer <MCP_BRIDGE_TOKEN>`.
+
+For ChatGPT or Claude, add a remote MCP connector using
+`https://webui.err-hass.duckdns.org/mcp` and complete the OAuth consent flow
+with the owner username and password. The public endpoint must use HTTPS, and
+the Home Assistant NGINX proxy must forward `/mcp` and the OAuth routes listed
+in [`deploy/openwebui.conf`](deploy/openwebui.conf) to port 8102. OAuth
+discovery, authorization-code/PKCE login, and dynamic client registration are
+handled by the bridge. The connected ChatGPT/Claude model decides when to call
+the exposed tools; the local MCP bridge executes them. These calls do not pass
+through the LLM-backed Personal Agent router.
+
+The MCP server exposes direct tools in three groups: Training Coach (including
+`query_wellness`), plan management, and NTC workouts. See the [MCP section of
+the API contract](docs/API_CONTRACT.md#mcp-bridge) for the full tool inventory
+and authentication details. The OpenAI-compatible router remains available to
+Open WebUI and other clients configured to call its API directly.
 
 `query_wellness` reads Supabase's `daily_wellness` directly, without calling an
 LLM. Pass inclusive `start_date` / `end_date` (`YYYY-MM-DD`), optional `metrics`
@@ -75,10 +88,6 @@ records in the requested interval, and periods without records are omitted.
 Interpretation and comparison with training data remain the caller's job.
 Invalid arguments produce an explicit error; database failures are surfaced,
 not disguised as missing data.
-
-For the Home Assistant NGINX proxy, route the OAuth discovery and authorization
-paths shown in [`deploy/openwebui.conf`](deploy/openwebui.conf) to port 8102 as
-well as `/mcp`. Keep the MCP endpoint on HTTPS.
 
 Then run `./stack.sh start`, `./stack.sh restart`, `./stack.sh stop`, or
 `./stack.sh status` from this directory. Run `./stack.sh check` to verify that
