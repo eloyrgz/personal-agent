@@ -54,17 +54,39 @@ systemctl --user list-unit-files \
   training-coach-telegram.service
 ```
 
-Set `MCP_BRIDGE_TOKEN` in `.env` to a long random secret. MCP clients must send
-it as `Authorization: Bearer <token>`; `/health` remains available without it.
-Leaving the token empty disables `/mcp` authentication and exposes the public
-endpoint, so only do this temporarily for testing.
+Set `MCP_BRIDGE_TOKEN` in `.env` to a long random secret. ChatGPT and Claude MCP
+clients can use the OAuth flow. The owner login is `MCP_OAUTH_USERNAME` (default
+`owner`) plus `MCP_OAUTH_PASSWORD`; if that is unset, the bridge token is used
+as the password. `/health` remains public, while `/mcp` requires a valid OAuth
+access token or the static bearer token. The MCP server exposes the Training
+Coach, plan-management, and NTC tools directly; it does not route user queries
+through the LLM-backed Personal Agent. The router remains available for
+Open WebUI and autonomous workflows.
+
+`query_wellness` reads Supabase's `daily_wellness` directly, without calling an
+LLM. Pass inclusive `start_date` / `end_date` (`YYYY-MM-DD`), optional `metrics`
+(`weight_kg`, `steps`, `resting_hr`, `sleep_seconds`, `sleep_score`, `avg_sleep_hr`;
+all by default), and `group_by` (`day`, `week`, or `month`; default `day`).
+It returns daily `records`, `units`, an overall `summary`, and `groups` with
+per-metric `avg`, `min`, `max`, and `days_with_data`. Nulls are excluded from
+statistics; zeros are real data. Metrics without values have null statistics
+and zero days. Weeks start on Monday; months on day 1. Groups contain only
+records in the requested interval, and periods without records are omitted.
+Interpretation and comparison with training data remain the caller's job.
+Invalid arguments produce an explicit error; database failures are surfaced,
+not disguised as missing data.
+
+For the Home Assistant NGINX proxy, route the OAuth discovery and authorization
+paths shown in [`deploy/openwebui.conf`](deploy/openwebui.conf) to port 8102 as
+well as `/mcp`. Keep the MCP endpoint on HTTPS.
 
 Then run `./stack.sh start`, `./stack.sh restart`, `./stack.sh stop`, or
 `./stack.sh status` from this directory. Run `./stack.sh check` to verify that
 all five services are active, their HTTP endpoints answer, and the MCP bridge
-initializes and advertises `ask_personal_agent`. It distinguishes missing unit
-files from installed but inactive services, and reports each failing service or
-endpoint separately. This check does not send a prompt to the language model.
+initializes and advertises direct tools from each tool group. It reports a
+missing MCP token clearly, distinguishes missing unit files from installed but
+inactive services, and reports each failing service or endpoint separately.
+This check does not send a prompt to the language model.
 The script manages the Training Coach
 API, Personal Agent router and MCP bridge, Training Coach bridge, and Telegram
 bot; it checks API readiness before starting the dependent services. Open WebUI is a separate

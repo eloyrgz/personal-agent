@@ -1,7 +1,9 @@
 import asyncio
+import json
 import sys
 import unittest
 from datetime import date
+from decimal import Decimal
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -220,6 +222,101 @@ class SyncPipelineHelperTests(unittest.TestCase):
             (date.fromisoformat("2026-10-08"), None, 8600, 48, 23400, 75, 47),
         )
         pipeline.db_conn.commit.assert_called_once()
+
+
+class WellnessQueryTests(unittest.TestCase):
+    def setUp(self):
+        self.memory = SupabaseAgentMemory.__new__(SupabaseAgentMemory)
+        self.cursor = MagicMock()
+        self.memory._cursor = MagicMock()
+        self.memory._cursor.return_value.__enter__.return_value = self.cursor
+        self.cursor.fetchall.return_value = [
+            {"wellness_date": "2026-10-04", "steps": 0, "resting_hr": Decimal("48.5"),
+             "sleep_seconds": None},
+            {"wellness_date": "2026-10-05", "steps": 1000, "resting_hr": None,
+             "sleep_seconds": 25200},
+            {"wellness_date": "2026-11-01", "steps": None, "resting_hr": Decimal("51.5"),
+             "sleep_seconds": 21600},
+        ]
+        self.enterContext(patch.object(coach_tools, "memory", self.memory))
+
+    def test_daily_records_and_statistics_preserve_nulls_and_zeros(self):
+        result = coach_tools.query_wellness.invoke({
+            "start_date": "2026-10-01", "end_date": "2026-11-02",
+            "metrics": ["steps", "resting_hr", "sleep_seconds"],
+        })
+
+        self.assertEqual(result["summary"], {
+            "steps": {"avg": 500, "min": 0, "max": 1000, "days_with_data": 2},
+            "resting_hr": {"avg": 50, "min": 48.5, "max": 51.5, "days_with_data": 2},
+            "sleep_seconds": {"avg": 23400, "min": 21600, "max": 25200, "days_with_data": 2},
+        })
+        self.assertIsNone(result["records"][0]["sleep_seconds"])
+        self.assertEqual(result["records"][0]["steps"], 0)
+        self.assertEqual(result["units"]["sleep_seconds"], "seconds")
+        self.assertEqual(len(result["groups"]), 3)
+        self.assertEqual(result["groups"][0]["period_start"], "2026-10-04")
+        self.assertEqual(result["groups"][0]["metrics"]["sleep_seconds"]["days_with_data"], 0)
+        json.dumps(result, allow_nan=False)
+        sql, params = self.cursor.execute.call_args.args
+        self.assertIn("FROM daily_wellness", sql)
+        self.assertIn("wellness_date BETWEEN %s AND %s", sql)
+        self.assertEqual(params, (date(2026, 10, 1), date(2026, 11, 2)))
+
+    def test_week_and_month_grouping_keep_raw_records_and_selected_metrics(self):
+        for grouping, starts, counts in (
+            ("week", ["2026-09-28", "2026-10-05", "2026-10-26"], [1, 1, 0]),
+            ("month", ["2026-10-01", "2026-11-01"], [2, 0]),
+        ):
+            with self.subTest(grouping=grouping):
+                result = self.memory.query_wellness(
+                    "2026-10-01", "2026-11-02", ["steps", "steps"], grouping,
+                )
+                self.assertEqual([group["period_start"] for group in result["groups"]], starts)
+                self.assertEqual(
+                    [group["metrics"]["steps"]["days_with_data"] for group in result["groups"]],
+                    counts,
+                )
+                self.assertEqual(len(result["records"]), 3)
+                self.assertEqual(set(result["records"][0]), {"wellness_date", "steps"})
+                self.assertEqual(result["groups"][-1]["metrics"]["steps"], {
+                    "avg": None, "min": None, "max": None, "days_with_data": 0,
+                })
+
+    def test_empty_range_defaults_to_all_metrics_without_fabricated_values(self):
+        self.cursor.fetchall.return_value = []
+        result = self.memory.query_wellness("2026-10-01", "2026-10-02")
+
+        self.assertEqual(result["records"], [])
+        self.assertEqual(result["groups"], [])
+        self.assertEqual(len(result["summary"]), 6)
+        for summary in result["summary"].values():
+            self.assertEqual(summary, {"avg": None, "min": None, "max": None, "days_with_data": 0})
+
+    def test_invalid_arguments_report_errors_without_querying(self):
+        for arguments in (
+            {"start_date": "2026-02-30"},
+            {"start_date": "20261001"},
+            {"end_date": "2026-09-30"},
+            {"metrics": []},
+            {"metrics": ["unknown"]},
+            {"group_by": "year"},
+        ):
+            with self.subTest(arguments=arguments):
+                result = coach_tools.query_wellness.invoke({
+                    "start_date": "2026-10-01", "end_date": "2026-10-31", **arguments,
+                })
+                self.assertIn("error", result)
+                self.assertNotIn("records", result)
+        self.memory._cursor.assert_not_called()
+
+    def test_database_failure_is_not_returned_as_missing_data(self):
+        self.cursor.execute.side_effect = RuntimeError("database unavailable")
+
+        with self.assertRaisesRegex(RuntimeError, "database unavailable"):
+            coach_tools.query_wellness.invoke({
+                "start_date": "2026-10-01", "end_date": "2026-10-31",
+            })
 
 
 class ActivityMemoryTests(unittest.TestCase):

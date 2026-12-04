@@ -44,27 +44,25 @@ files from installed but inactive services. Startup readiness remains ordered
 in `stack.sh`; the MCP unit's `After=personal-agent-router.service` reflects
 its real forwarding dependency.
 
-### P1: Claude MCP connector authentication
+### Completed: OAuth and direct MCP tools
 
-Claude's remote MCP connector expects OAuth, while the bridge currently supports
-only an optional static `MCP_BRIDGE_TOKEN`. The local `.env` temporarily leaves
-that token empty so Claude can connect; this makes the public `/mcp` endpoint
-unauthenticated.
-
-Action:
-
-- Implement OAuth-compatible authentication in the bridge, or place an
-  OAuth-aware proxy in front of it that validates Claude's access token and
-  forwards requests using the bridge's internal bearer token.
-- Restore a non-empty `MCP_BRIDGE_TOKEN` after the temporary Claude test and
-  keep `/mcp` protected until OAuth is available.
+Remote MCP connectors need a supported authentication flow. The bridge uses a
+static `MCP_BRIDGE_TOKEN`; `/mcp` now fails closed when it is unset, while
+`/health` remains public. The MCP tool surface exposes Training Coach, plan, and
+NTC functions directly; the LLM-backed Personal Agent is not exposed as a
+user-facing MCP tool. The bridge implements OAuth authorization code with PKCE,
+dynamic client registration, expiring access tokens, and rotating refresh
+tokens. Token state is persisted in a local SQLite database with tokens stored
+as hashes. The static bearer token remains available for local health checks and
+direct clients.
 
 Acceptance:
 
-- Claude can connect and list/call MCP tools through OAuth.
+- ChatGPT's remote MCP flow completes authorization, refresh, and direct tool
+  discovery over HTTPS.
 - Requests without valid authorization receive HTTP 401; `/health` remains
   public.
-- `./stack.sh check` succeeds with authentication enabled.
+- `./stack.sh check` verifies authenticated access and the direct tool list.
 
 ### Completed: API resource cleanup
 
