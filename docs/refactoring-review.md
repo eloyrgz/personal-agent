@@ -35,29 +35,14 @@ capability is genuinely shared and has a stable interface.
 
 ## Pending Implementation
 
-### P1: Service ownership and ordering
+### Completed: Service ownership and ordering
 
-`stack.sh` manages five user services, but this repository tracks only the
-Training Coach API and MCP bridge unit files. The router, Training Coach
-bridge, and Telegram units are installed locally but are external to this
-checkout. The MCP unit also names `personal-agent-router.service` as an
-ordering dependency.
-
-Action:
-
-- Keep the external-unit model explicit in the README.
-- Add `After=personal-agent-router.service` and `After=training-coach-api.service`
-  only where the unit owns a real dependency.
-- Keep readiness ordering in `stack.sh` as the source of truth for startup.
-- Add a lightweight check that reports missing external units clearly instead
-  of implying that this repository can install them.
-
-Acceptance:
-
-- `systemctl --user list-unit-files` shows the five expected installed units.
-- `./stack.sh check` reports actionable failures.
-- README setup instructions distinguish tracked units from externally managed
-  units.
+`stack.sh` manages five user services, while this repository tracks only the
+Training Coach API and MCP bridge unit files. The README documents the three
+externally managed units, and `stack.sh check` now distinguishes missing unit
+files from installed but inactive services. Startup readiness remains ordered
+in `stack.sh`; the MCP unit's `After=personal-agent-router.service` reflects
+its real forwarding dependency.
 
 ### P1: Claude MCP connector authentication
 

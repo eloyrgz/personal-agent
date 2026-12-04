@@ -3,4 +3,4 @@ uvicorn[standard]>=0.29.0
 httpx>=0.27.0
 python-dotenv>=1.0.1
 mcp>=1.2.0,<2
-pgvector-agent-memory @ git+https://github.com/eloyrgz/pgvector-agent-memory.git
+pgvector-agent-memory @ git+https://github.com/eloyrgz/pgvector-agent-memory.git@a8196192105c0737d5d8f16b5b4d6fd0a7bcd81d

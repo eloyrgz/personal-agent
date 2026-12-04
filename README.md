@@ -62,13 +62,16 @@ endpoint, so only do this temporarily for testing.
 Then run `./stack.sh start`, `./stack.sh restart`, `./stack.sh stop`, or
 `./stack.sh status` from this directory. Run `./stack.sh check` to verify that
 all five services are active, their HTTP endpoints answer, and the MCP bridge
-initializes and advertises `ask_personal_agent`. It reports each failing service
-or endpoint separately. This check does not send a prompt to the language model.
+initializes and advertises `ask_personal_agent`. It distinguishes missing unit
+files from installed but inactive services, and reports each failing service or
+endpoint separately. This check does not send a prompt to the language model.
 The script manages the Training Coach
 API, Personal Agent router and MCP bridge, Training Coach bridge, and Telegram
 bot; it checks API readiness before starting the dependent services. Open WebUI is a separate
-container and is not restarted by this command. The local router service uses
-`training-coach-agent/.venv`, which has the embedding dependencies installed.
+container and is not restarted by this command. The local router, Training
+Coach API, Telegram bot, and MCP bridge use
+`training-coach-agent/.venv313`; the Training Coach bridge retains its own
+environment.
 
 ## Open WebUI setup
 
