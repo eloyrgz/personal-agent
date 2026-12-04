@@ -7,7 +7,10 @@ returns its reply.
 The bridge requires a bearer token and can also sit behind a reverse proxy.
 """
 
+import logging
 import os
+import time
+import uuid
 from hmac import compare_digest
 
 import httpx
@@ -23,6 +26,7 @@ PERSONAL_AGENT_URL = os.getenv(
     "PERSONAL_AGENT_URL", "http://127.0.0.1:8101/v1/chat/completions"
 )
 MCP_BRIDGE_TOKEN = os.getenv("MCP_BRIDGE_TOKEN", "")
+logger = logging.getLogger("uvicorn.error.personal_agent_mcp_bridge")
 
 mcp = FastMCP(
     "personal-agent-bridge",
@@ -50,20 +54,30 @@ async def ask_personal_agent(message: str) -> str:
     The router itself decides whether this is a training question, a home
     automation request, or general conversation, and answers accordingly.
     """
-    async with httpx.AsyncClient(timeout=120.0) as client:
-        response = await client.post(
-            PERSONAL_AGENT_URL,
-            json={"messages": [{"role": "user", "content": message}]},
+    started_at = time.perf_counter()
+    request_id = str(uuid.uuid4())
+    try:
+        async with httpx.AsyncClient(timeout=120.0) as client:
+            response = await client.post(
+                PERSONAL_AGENT_URL,
+                headers={"X-Request-ID": request_id},
+                json={"messages": [{"role": "user", "content": message}]},
+            )
+
+        response.raise_for_status()
+        data = response.json()
+        choices = data.get("choices", [])
+
+        if not choices:
+            return "Personal Agent no devolvió ninguna respuesta."
+
+        return choices[0]["message"]["content"]
+    finally:
+        logger.info(
+            "ask_personal_agent request_id=%r latency_ms=%.3f",
+            request_id,
+            (time.perf_counter() - started_at) * 1000,
         )
-
-    response.raise_for_status()
-    data = response.json()
-    choices = data.get("choices", [])
-
-    if not choices:
-        return "Personal Agent no devolvió ninguna respuesta."
-
-    return choices[0]["message"]["content"]
 
 
 async def health(request):

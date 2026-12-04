@@ -1,5 +1,6 @@
 import asyncio
 from contextlib import asynccontextmanager
+import logging
 import os
 import re
 import time
@@ -48,6 +49,24 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="Personal Agent Router", lifespan=lifespan)
+logger = logging.getLogger("uvicorn.error.personal_agent_router")
+
+
+@app.middleware("http")
+async def log_chat_latency(request: Request, call_next):
+    if request.method != "POST" or request.url.path != "/v1/chat/completions":
+        return await call_next(request)
+
+    started_at = time.perf_counter()
+    request_id = request.headers.get("X-Request-ID") or str(uuid.uuid4())
+    try:
+        return await call_next(request)
+    finally:
+        logger.info(
+            "chat_completions request_id=%r latency_ms=%.3f",
+            request_id,
+            (time.perf_counter() - started_at) * 1000,
+        )
 
 
 def detect_route(message: str) -> str:
