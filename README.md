@@ -1,13 +1,14 @@
 # Personal Agent
 
-This is the independent router layer for the Personal Agent concept described in the project notes.
+Personal Agent is an MCP-first integration for exposing the project's existing
+capabilities as tools to connected assistants. The MCP bridge publishes direct
+tools from Training Coach, plan management, and NTC workout modules; a tool call
+executes the underlying function without passing through an LLM-backed router.
 
-It is intentionally kept separate from the existing Training Coach repository and acts as a single entrypoint for:
-
-- general conversation via OpenAI
-- training questions via the Training Coach API
-- home automation requests via Home Assistant
-- persisted conversation history and long-term facts
+The OpenAI-compatible Personal Agent router, Training Coach API and bridge,
+Home Assistant integration, and Telegram bot remain available as separate
+interfaces and services. They are not required as an orchestration layer for
+direct MCP tool calls.
 
 ## Local setup
 

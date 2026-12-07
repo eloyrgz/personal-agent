@@ -1,10 +1,7 @@
 """MCP bridge for Personal Agent.
 
-Exposes a single MCP tool, `ask_personal_agent`, that forwards messages to the
-existing OpenAI-compatible router (app.py) running on this same machine and
-returns its reply.
-
-The bridge requires a bearer token and can also sit behind a reverse proxy.
+Exposes direct tools from Training Coach, plan management, and NTC modules
+without routing tool calls through the LLM-backed Personal Agent router.
 """
 
 import inspect
