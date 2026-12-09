@@ -1,6 +1,8 @@
 import asyncio
 import base64
 import hashlib
+import importlib
+import os
 import secrets
 import tempfile
 import unittest
@@ -9,7 +11,8 @@ from urllib.parse import parse_qs, urlsplit
 from unittest.mock import patch
 
 import httpx
-import mcp_bridge
+os.environ.setdefault("MCP_ENABLE_EMBEDDING_TOOLS", "false")
+mcp_bridge = importlib.import_module("mcp_bridge")
 from mcp.server.auth.provider import (
     AccessToken,
     AuthorizationParams,

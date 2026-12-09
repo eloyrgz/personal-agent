@@ -6,6 +6,7 @@ without routing tool calls through the LLM-backed Personal Agent router.
 
 import inspect
 import html
+import importlib.util
 import logging
 import os
 import sys
@@ -14,6 +15,7 @@ import uuid
 from pathlib import Path
 from typing import Any, get_type_hints
 
+from dotenv import load_dotenv
 import uvicorn
 from mcp.server.fastmcp import FastMCP
 from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions
@@ -21,10 +23,31 @@ from mcp.server.transport_security import TransportSecuritySettings
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse
 
+load_dotenv()
+
 TRAINING_COACH_DIR = Path(__file__).resolve().parent / "training-coach-agent"
 sys.path.insert(0, str(TRAINING_COACH_DIR))
 
+MCP_ENABLE_EMBEDDING_TOOLS = os.getenv(
+    "MCP_ENABLE_EMBEDDING_TOOLS", "true"
+).strip().lower()
+if MCP_ENABLE_EMBEDDING_TOOLS not in {"true", "false"}:
+    raise ValueError("MCP_ENABLE_EMBEDDING_TOOLS must be 'true' or 'false'")
+if MCP_ENABLE_EMBEDDING_TOOLS == "true":
+    missing_embedding_packages = [
+        package
+        for package in ("sentence_transformers", "torch")
+        if importlib.util.find_spec(package) is None
+    ]
+    if missing_embedding_packages:
+        raise RuntimeError(
+            "MCP_ENABLE_EMBEDDING_TOOLS=true requires: "
+            + ", ".join(missing_embedding_packages)
+        )
+
 from coach_tools import ALL_TOOLS as COACH_TOOLS
+from coach_tools import add_training_note_without_embedding
+from infrastructure_sync import make_sync_handler
 from ntc_tools import NTC_TOOLS
 from plan_tools import PLAN_TOOLS
 from mcp_oauth import (
@@ -37,6 +60,22 @@ MCP_BRIDGE_TOKEN = os.getenv("MCP_BRIDGE_TOKEN", "")
 MCP_OAUTH_ISSUER_URL = os.getenv(
     "MCP_OAUTH_ISSUER_URL", "https://webui.err-hass.duckdns.org"
 ).rstrip("/")
+MCP_ALLOWED_HOSTS = [
+    host.strip()
+    for host in os.getenv(
+        "MCP_ALLOWED_HOSTS",
+        "127.0.0.1,127.0.0.1:*,192.168.0.2,192.168.0.2:*,"
+        "webui.err-hass.duckdns.org,webui.err-hass.duckdns.org:*",
+    ).split(",")
+    if host.strip()
+]
+MCP_ALLOWED_ORIGINS = [
+    origin.strip()
+    for origin in os.getenv(
+        "MCP_ALLOWED_ORIGINS", "https://webui.err-hass.duckdns.org"
+    ).split(",")
+    if origin.strip()
+]
 MCP_OAUTH_RESOURCE_URL = f"{MCP_OAUTH_ISSUER_URL}/mcp"
 MCP_OAUTH_USERNAME = os.getenv("MCP_OAUTH_USERNAME", "owner")
 MCP_OAUTH_PASSWORD = os.getenv("MCP_OAUTH_PASSWORD") or MCP_BRIDGE_TOKEN
@@ -45,7 +84,22 @@ MCP_OAUTH_DB_PATH = os.getenv(
     str(Path.home() / ".local" / "state" / "personal-agent" / "mcp-oauth.sqlite3"),
 )
 logger = logging.getLogger("uvicorn.error.personal_agent_mcp_bridge")
-DIRECT_TOOLS = COACH_TOOLS + PLAN_TOOLS + NTC_TOOLS
+EMBEDDING_TOOL_NAMES = {"search_training_logs"}
+
+
+def _tools_for_embedding_setting(tools: list[Any], enabled: bool) -> list[Any]:
+    if enabled:
+        return tools
+    return [
+        add_training_note_without_embedding if tool.name == "add_training_note" else tool
+        for tool in tools if tool.name not in EMBEDDING_TOOL_NAMES
+    ]
+
+
+DIRECT_TOOLS = _tools_for_embedding_setting(
+    COACH_TOOLS + PLAN_TOOLS + NTC_TOOLS,
+    enabled=MCP_ENABLE_EMBEDDING_TOOLS == "true",
+)
 oauth_provider = PersonalAgentOAuthProvider(
     issuer_url=MCP_OAUTH_ISSUER_URL,
     resource_url=MCP_OAUTH_RESOURCE_URL,
@@ -71,17 +125,8 @@ mcp = FastMCP(
     ),
     transport_security=TransportSecuritySettings(
         enable_dns_rebinding_protection=True,
-        allowed_hosts=[
-            "127.0.0.1",
-            "127.0.0.1:*",
-            "192.168.0.2",
-            "192.168.0.2:*",
-            "webui.err-hass.duckdns.org",
-            "webui.err-hass.duckdns.org:*",
-        ],
-        allowed_origins=[
-            "https://webui.err-hass.duckdns.org",
-        ],
+        allowed_hosts=MCP_ALLOWED_HOSTS,
+        allowed_origins=MCP_ALLOWED_ORIGINS,
     ),
 )
 
@@ -194,6 +239,11 @@ async def oauth_consent(request: Request):
 
 app = mcp.streamable_http_app()
 app.add_route("/health", health, methods=["GET"])
+app.add_route(
+    "/mcp/infrastructure/sync",
+    make_sync_handler(oauth_provider, MCP_OAUTH_RESOURCE_URL, TRAINING_COACH_DIR),
+    methods=["GET", "POST"],
+)
 app.add_route("/oauth/consent", oauth_consent, methods=["GET", "POST"])
 
 

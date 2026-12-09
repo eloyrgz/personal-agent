@@ -31,6 +31,8 @@ The refactoring status, pending work, and deferred improvements are tracked in
 [`docs/refactoring-review.md`](docs/refactoring-review.md).
 The endpoint contracts are documented in
 [`docs/API_CONTRACT.md`](docs/API_CONTRACT.md).
+The MCP-only DietPi/Raspberry Pi 3 deployment is documented in
+[`docs/DIETPI_MCP.md`](docs/DIETPI_MCP.md).
 
 For the local systemd-managed stack, register the two units tracked in this
 repository once:
@@ -119,6 +121,16 @@ Open WebUI is reachable over HTTPS from outside the LAN at
 Nginx add-on on the Raspberry Pi via SNI on port 443 (same port already used
 for Home Assistant remote access). See `/memories/repo/infra-raspberry-pi.md`
 for the add-on/config details.
+
+### Sincronización desde Sites
+
+La acción utiliza el OAuth existente del puente y la API local de Training Coach.
+Para habilitarla, configura `MCP_SYNC_DASHBOARD_CALLBACK` en el `.env` de
+Personal Agent con la URL HTTPS exacta de retorno OAuth del panel, incluida
+la ruta `/api/mcp/callback`. Reinicia el puente con
+`systemctl --user restart personal-agent-mcp-bridge.service`. La configuración
+requiere que Training Coach esté disponible por loopback. Su clave
+`COACH_API_KEY` se usa desde Fedora si el servicio la requiere.
 
 ## Current behavior
 

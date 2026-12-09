@@ -1,5 +1,6 @@
 .venv/
 .venv313/
+.venv-mcp/
 __pycache__/
 *.pyc
 .env
