@@ -1,11 +1,14 @@
-# MCP tool server on DietPi / Raspberry Pi 3
+# MCP and activity services on DietPi / Raspberry Pi 3
 
-This deployment runs the direct MCP tools for ChatGPT only. ChatGPT remains
+The base deployment runs the direct MCP tools for ChatGPT. ChatGPT remains
 the model/client; the Pi runs the MCP bridge and its data/tool dependencies,
 not the Personal Agent router, Open WebUI, Training Coach chat API, or Telegram
 chatbot. The tools access Supabase and Intervals.icu directly. The optional
 `/mcp/infrastructure/sync` callback is not enabled and requires the local
 Training Coach API.
+
+The optional activity sync and email services below run separately from the MCP
+bridge and do not require the desktop coach API or embedding model.
 
 ## Pi 3 architecture and embedding requirements
 
@@ -184,3 +187,121 @@ systemctl --user restart personal-agent-mcp-bridge.service
 Run the MCP checks after updates. Retain the current SD card until the 64-bit
 installation, Transmission restoration, cron review, and remote ChatGPT
 connector have all been verified.
+
+## Activity webhook, sync, and email on the Pi
+
+As of December 10, 2026, the activity service and its submodule changes were
+copied manually to the Pi and are not included in this repository revision.
+A fresh clone alone cannot reproduce this activity deployment.
+
+The optional services receive the existing `ACTIVITY_ANALYZED` webhook and
+process its durable Supabase queue on the Pi. Each queued activity is fetched
+by ID and upserted before the email is sent, including older activities.
+Every 15 minutes a two-day sync also fetches missed activities, including
+Strava imports; fallback emails are queued only for activities of at least five
+minutes without RPE or an existing event. Activities under five minutes are not
+emailed. Existing event IDs are deduplicated; failed processing retries with
+backoff, up to eight attempts. Inspect `activity_events.last_error` and requeue
+exhausted rows after fixing the underlying problem.
+
+This deployment sends activity email only. It does not run the Telegram bot,
+its RPE/note buttons, the weekly recap, or the coach API. Notes are stored
+without embeddings; a separate full-stack sync is needed to generate them.
+The MCP bridge remains independent of these two services.
+
+Before deploying, make sure the Pi checkout contains the corresponding
+changes in **both** this repository and its `training-coach-agent` submodule.
+An ordinary clone or pull will not include uncommitted changes in either
+repository. Apply `training-coach-agent/sql/proactive_notifications.sql` to
+Supabase if it has not already been applied.
+
+Install the activity dependencies in a separate virtual environment so they
+cannot change the MCP bridge's packages:
+
+```bash
+cd "$HOME/personal-agent"
+python3 -m venv .venv-activity
+.venv-activity/bin/python -m pip install -r deploy/dietpi/requirements-activity.txt
+```
+
+Add these settings to the existing private `~/.config/personal-agent/mcp.env`
+(already linked to the root `.env`), preserving its Intervals and database
+settings. Set the bind host to the Pi's stable LAN address reachable by the
+Home Assistant NGINX proxy, or `127.0.0.1` only if the proxy shares the Pi's
+network namespace. Do not bind to a public interface or forward port 8010
+from the Internet.
+
+```dotenv
+INTERVALS_WEBHOOK_BIND_HOST=192.168.0.Pi
+INTERVALS_WEBHOOK_SECRET=replace_with_intervals_app_webhook_secret
+INTERVALS_WEBHOOK_ATHLETE_ID=replace_with_oauth_athlete_id
+INTERVALS_OAUTH_CLIENT_ID=replace_with_oauth_client_id
+INTERVALS_OAUTH_CLIENT_SECRET=replace_with_oauth_client_secret
+RESEND_API_KEY=replace_with_resend_api_key
+WEEKLY_RECAP_EMAIL_FROM="Training Coach <verified-sender@example.com>"
+WEEKLY_RECAP_EMAIL_TO=recipient@example.com
+```
+
+Replace the example bind address with an actual IP address. Use the existing
+app's webhook secret and OAuth athlete ID; the OAuth athlete ID can differ
+from `INTERVALS_ATHLETE_ID`. The OAuth credentials are needed for a new
+authorization, not normal event delivery. Keep the file mode `600`; do not
+copy secrets into the repository. Do not create a second
+`training-coach-agent/.env`: the existing modules load dotenv files with
+override enabled, which could override the systemd environment.
+
+Enable the two user services:
+
+```bash
+cp deploy/dietpi/intervals-webhook.service deploy/dietpi/intervals-activity-worker.service \
+  "$HOME/.config/systemd/user/"
+systemctl --user daemon-reload
+systemctl --user enable --now intervals-webhook.service intervals-activity-worker.service
+systemctl --user is-active intervals-webhook.service intervals-activity-worker.service
+curl --fail "http://<pi-lan-address>:8010/health"
+```
+
+Use the user-bus and lingering setup above if necessary. Ensure the Pi
+firewall permits port 8010 only from the proxy. The health endpoint checks
+the receiver process, not database, email, or end-to-end delivery.
+
+For cutover, stop the desktop `intervals-webhook.service` and
+`training-coach-api.service` (the latter contains the old queue consumer).
+Avoid running both queue consumers: they compete for the same events and the
+desktop may send Telegram notifications or use a different sync configuration.
+Then update the three upstream addresses in the Home Assistant NGINX
+`/share/nginx_proxy/intervals-webhook.conf` from the desktop to
+`http://<pi-lan-address>:8010`, preserving each path, TLS, method restrictions,
+and callback access-log suppression. Restart the NGINX add-on. The public
+webhook and OAuth URLs remain unchanged, so the Intervals app need not be
+reconfigured. Do not run two instances of the webhook receiver behind a
+load balancer: OAuth state is held in one process.
+
+Verify the public webhook route with an authenticated empty event envelope,
+then verify a real new activity reaches `training_metrics`, the event reaches
+`done`, and its email arrives. Do not put the webhook secret in shell history
+or logs. Check `journalctl --user -u intervals-webhook.service` and
+`journalctl --user -u intervals-activity-worker.service` on failure.
+To roll back, stop the two Pi services, restore the proxy's desktop upstream,
+and restart the desktop services. Database event history remains shared.
+
+After updating code or requirements, reinstall `deploy/dietpi/requirements-activity.txt`
+in `.venv-activity` and restart both Pi activity services. Update and restart
+the MCP bridge separately as appropriate.
+
+## Morning sleep report
+
+The Home Assistant automation `Training Coach - Sleep Report` runs independently
+of the activity webhook and the desktop coach API. It triggers one minute before
+the phone's next alarm, waits 16 minutes, and calls
+`rest_command.training_coach_sleep_report`. That command sends a
+`TRAINING_COACH_SLEEP_REPORT` email through Resend; the downstream ChatGPT task
+is separate from Home Assistant. The Pi's activity worker refreshes wellness
+records every 15 minutes, and the MCP bridge exposes `query_wellness`.
+
+The Home Assistant trace on December 10, 2026 showed the REST action completing
+at 06:45. This verifies the automation reached its action, not email delivery or
+the downstream ChatGPT task. Check the email and task history to verify those
+steps; also check the Pi worker's journal for recent successful wellness syncs.
+The automation is configured for a single execution, so overlapping alarm
+triggers while the 16-minute delay is running are skipped.

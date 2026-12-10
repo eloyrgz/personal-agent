@@ -31,8 +31,9 @@ The refactoring status, pending work, and deferred improvements are tracked in
 [`docs/refactoring-review.md`](docs/refactoring-review.md).
 The endpoint contracts are documented in
 [`docs/API_CONTRACT.md`](docs/API_CONTRACT.md).
-The MCP-only DietPi/Raspberry Pi 3 deployment is documented in
+The DietPi/Raspberry Pi 3 deployment is documented in
 [`docs/DIETPI_MCP.md`](docs/DIETPI_MCP.md).
+The same guide also covers the optional Pi activity webhook, sync, and email worker.
 
 For the local systemd-managed stack, register the two units tracked in this
 repository once:
