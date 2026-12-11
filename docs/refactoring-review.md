@@ -7,15 +7,21 @@ This document records the current refactoring state of `personal-agent` and
 
 ## Current Architecture
 
-- `personal-agent` owns routing between general conversation, Home Assistant,
-  and the Training Coach API.
+- The MCP bridge is the primary external tool interface: it registers direct
+  tools from Training Coach, plan management, and NTC workout modules.
+- MCP tool calls execute those functions directly; they do not pass through the
+  LLM-backed Personal Agent router.
+- The OpenAI-compatible Personal Agent router remains a separate interface for
+  general conversation, Home Assistant, and Training Coach requests.
 - `training-coach-agent` owns training memory, tools, injury assessment,
   synchronization, Telegram, and the FastAPI API.
 - `plan_generator` and `ntc_catalog` remain independent submodules.
-- Shared Intervals.icu access and generic pgvector memory are consumed as
-  separate external packages.
-- The router and Training Coach bridge expose OpenAI-compatible interfaces for
-  Open WebUI.
+- The shared Intervals.icu client is an external package. The Personal Agent
+  router uses `pgvector-agent-memory`; Training Coach keeps its domain-specific
+  PostgreSQL adapter and loads embeddings only when a semantic feature needs
+  them.
+- The Training Coach bridge and router retain their OpenAI-compatible
+  interfaces; Telegram and other existing services remain separate consumers.
 
 The previous architecture plan deliberately rejected a single `agent-toolkit`
 monorepo. This review keeps that decision: extraction is justified only when a
@@ -40,19 +46,21 @@ capability is genuinely shared and has a stable interface.
 Training Coach API and MCP bridge unit files. The README documents the three
 externally managed units, and `stack.sh check` now distinguishes missing unit
 files from installed but inactive services. Startup readiness remains ordered
-in `stack.sh`; the MCP unit's `After=personal-agent-router.service` reflects
-its real forwarding dependency.
+in `stack.sh`. The MCP unit is currently ordered after
+`personal-agent-router.service`, but MCP tool calls do not forward through the
+router; changing that service ordering is a separate operational cleanup.
 
 ### Completed: OAuth and direct MCP tools
 
 Remote MCP connectors use OAuth authorization code with PKCE and dynamic client
 registration. The bridge publishes Training Coach, plan-management, and NTC
-functions directly; the LLM-backed Personal Agent is not exposed as a
-user-facing MCP tool. OAuth access tokens expire, refresh tokens rotate, and
-OAuth state is persisted in a local SQLite database with token values stored as
-hashes. The static bearer token remains available for local clients, and
-`/health` remains public. The public MCP and OAuth routes are served through
-the HTTPS reverse proxy.
+functions directly, making MCP the external tool surface without introducing
+another LLM orchestration layer. The LLM-backed Personal Agent is not exposed
+as a user-facing MCP tool. OAuth access tokens expire, refresh tokens rotate,
+and OAuth state is persisted in a local SQLite database with token values
+stored as hashes. The static bearer token remains available for local clients,
+and `/health` remains public. The public MCP and OAuth routes are served
+through the HTTPS reverse proxy.
 
 Acceptance:
 

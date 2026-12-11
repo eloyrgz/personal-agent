@@ -1,13 +1,14 @@
 # Personal Agent
 
-This is the independent router layer for the Personal Agent concept described in the project notes.
+Personal Agent is an MCP-first integration for exposing the project's existing
+capabilities as tools to connected assistants. The MCP bridge publishes direct
+tools from Training Coach, plan management, and NTC workout modules; a tool call
+executes the underlying function without passing through an LLM-backed router.
 
-It is intentionally kept separate from the existing Training Coach repository and acts as a single entrypoint for:
-
-- general conversation via OpenAI
-- training questions via the Training Coach API
-- home automation requests via Home Assistant
-- persisted conversation history and long-term facts
+The OpenAI-compatible Personal Agent router, Training Coach API and bridge,
+Home Assistant integration, and Telegram bot remain available as separate
+interfaces and services. They are not required as an orchestration layer for
+direct MCP tool calls.
 
 ## Local setup
 
@@ -30,6 +31,9 @@ The refactoring status, pending work, and deferred improvements are tracked in
 [`docs/refactoring-review.md`](docs/refactoring-review.md).
 The endpoint contracts are documented in
 [`docs/API_CONTRACT.md`](docs/API_CONTRACT.md).
+The DietPi/Raspberry Pi 3 deployment is documented in
+[`docs/DIETPI_MCP.md`](docs/DIETPI_MCP.md).
+The same guide also covers the optional Pi activity webhook, sync, and email worker.
 
 For the local systemd-managed stack, register the two units tracked in this
 repository once:
@@ -118,6 +122,16 @@ Open WebUI is reachable over HTTPS from outside the LAN at
 Nginx add-on on the Raspberry Pi via SNI on port 443 (same port already used
 for Home Assistant remote access). See `/memories/repo/infra-raspberry-pi.md`
 for the add-on/config details.
+
+### Sincronización desde Sites
+
+La acción utiliza el OAuth existente del puente y la API local de Training Coach.
+Para habilitarla, configura `MCP_SYNC_DASHBOARD_CALLBACK` en el `.env` de
+Personal Agent con la URL HTTPS exacta de retorno OAuth del panel, incluida
+la ruta `/api/mcp/callback`. Reinicia el puente con
+`systemctl --user restart personal-agent-mcp-bridge.service`. La configuración
+requiere que Training Coach esté disponible por loopback. Su clave
+`COACH_API_KEY` se usa desde Fedora si el servicio la requiere.
 
 ## Current behavior
 

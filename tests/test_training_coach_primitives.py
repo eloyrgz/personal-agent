@@ -16,6 +16,7 @@ from sync_pipeline import TrainingDataPipeline
 from agent_memory import SupabaseAgentMemory
 import coach_tools
 import activity_analysis
+import activity_notifications
 import plan_tools
 from activity_notifications import ActivityNotificationWorker, format_activity_summary
 
@@ -388,6 +389,7 @@ class ActivityMemoryTests(unittest.TestCase):
         sql = cursor.execute.call_args.args[0]
         self.assertIn("NOT EXISTS", sql)
         self.assertIn("metric.rpe IS NULL", sql)
+        self.assertIn("metric.moving_time_seconds >= 300", sql)
 
     def test_enqueue_activity_event_reports_new_event(self):
         memory = SupabaseAgentMemory.__new__(SupabaseAgentMemory)
@@ -668,6 +670,7 @@ class ActivityNotificationWorkerTests(unittest.TestCase):
         asyncio.run(worker.discover_recent_activities())
 
         sync_recent.assert_called_once_with()
+        memory.get_activities_without_events.assert_called_once_with(2)
         self.assertEqual(memory.enqueue_activity_event.call_count, 2)
         memory.enqueue_activity_event.assert_any_call("i123")
         memory.enqueue_activity_event.assert_any_call("i456")
@@ -694,6 +697,103 @@ class ActivityNotificationWorkerTests(unittest.TestCase):
         self.assertIn("Morning Run", completed_args[2])
         self.assertIn("1 h 0 min", completed_args[2])
         self.assertEqual(completed_args[3:], (123, 456))
+
+    def test_worker_emails_activity_when_email_is_the_only_channel(self):
+        memory = MagicMock()
+        memory.claim_next_activity_event.return_value = {"activity_id": "i123", "attempts": 1}
+        memory.get_activity_by_id.return_value = {
+            "activity_id": "i123",
+            "activity_name": "Morning Run",
+            "moving_time_seconds": 3600,
+        }
+        memory.complete_activity_event.return_value = True
+        email_config = {
+            "api_key": "test-key",
+            "sender": "Training Coach <coach@example.com>",
+            "recipient": "athlete@example.com",
+        }
+        worker = ActivityNotificationWorker(memory, email_config=email_config)
+
+        with patch(
+            "activity_notifications.send_activity_email", new=AsyncMock()
+        ) as send_email:
+            self.assertTrue(asyncio.run(worker.process_one()))
+
+        send_email.assert_awaited_once_with(
+            **email_config,
+            activity_id="i123",
+            summary="Morning Run\nActividad · \nDuración: 1 h 0 min",
+        )
+        memory.complete_activity_event.assert_called_once_with(
+            "i123",
+            "done",
+            "Morning Run\nActividad · \nDuración: 1 h 0 min",
+            None,
+            None,
+        )
+
+    def test_worker_skips_short_yoga_even_when_email_is_configured(self):
+        memory = MagicMock()
+        memory.claim_next_activity_event.return_value = {"activity_id": "i123", "attempts": 1}
+        memory.get_activity_by_id.return_value = {
+            "activity_id": "i123",
+            "activity_name": "Night Yoga",
+            "activity_type": "Yoga",
+            "moving_time_seconds": 45,
+        }
+        memory.complete_activity_event.return_value = True
+        worker = ActivityNotificationWorker(
+            memory,
+            email_config={
+                "api_key": "test-key",
+                "sender": "coach@example.com",
+                "recipient": "athlete@example.com",
+            },
+        )
+
+        with patch(
+            "activity_notifications.send_activity_email", new=AsyncMock()
+        ) as send_email:
+            self.assertTrue(asyncio.run(worker.process_one()))
+
+        send_email.assert_not_awaited()
+        self.assertEqual(
+            memory.complete_activity_event.call_args.args[:2],
+            ("i123", "done"),
+        )
+
+    def test_activity_email_uses_chatgpt_trigger_subject_and_idempotency_key(self):
+        client = MagicMock()
+        client.__aenter__ = AsyncMock(return_value=client)
+        client.__aexit__ = AsyncMock(return_value=False)
+        client.post = AsyncMock(
+            return_value=MagicMock(
+                is_error=False,
+                json=MagicMock(return_value={"id": "email_123"}),
+            )
+        )
+
+        with patch("activity_notifications.httpx.AsyncClient", return_value=client):
+            asyncio.run(
+                activity_notifications.send_activity_email(
+                    "test-key",
+                    "Training Coach <coach@example.com>",
+                    "athlete@example.com",
+                    "i123",
+                    "Morning Run\nDuración: 1 h",
+                )
+            )
+
+        request = client.post.await_args
+        self.assertEqual(request.args[0], "https://api.resend.com/emails")
+        self.assertEqual(request.kwargs["headers"]["Authorization"], "Bearer test-key")
+        self.assertTrue(request.kwargs["headers"]["Idempotency-Key"].startswith(
+            "training-coach-activity-"
+        ))
+        self.assertEqual(request.kwargs["json"]["subject"], "TRAINING_COACH_NEW_ACTIVITY")
+        self.assertEqual(request.kwargs["json"]["to"], ["athlete@example.com"])
+        self.assertIn("Activity ID: i123", request.kwargs["json"]["text"])
+        self.assertIn("Morning Run", request.kwargs["json"]["text"])
 
     def test_worker_marks_short_activity_done_without_sending(self):
         memory = MagicMock()

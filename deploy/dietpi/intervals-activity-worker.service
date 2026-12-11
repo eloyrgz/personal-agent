@@ -1,0 +1,16 @@
+[Unit]
+Description=Intervals.icu Activity Sync and Email Worker
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/personal-agent
+EnvironmentFile=%h/.config/personal-agent/mcp.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=%h/personal-agent/.venv-activity/bin/python %h/personal-agent/dietpi_activity_worker.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

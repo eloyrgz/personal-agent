@@ -544,9 +544,17 @@ async def chat_completions(request: dict, http_request: Request) -> dict[str, An
     if route == "training":
         started_at = time.perf_counter()
         try:
-            response_text = await call_training_coach(
-                user_message, conversation_id, history, facts, request_id=request_id
-            )
+            try:
+                response_text = await call_training_coach(
+                    user_message, conversation_id, history, facts, request_id=request_id
+                )
+            except (httpx.HTTPError, HTTPException) as exc:
+                detail = exc.detail if isinstance(exc, HTTPException) else str(exc)
+                print(f"personal-agent: training route failed: {detail}")
+                response_text = (
+                    "Lo siento, no pude procesar tu mensaje en este momento. "
+                    "Intenta de nuevo en un momento."
+                )
         finally:
             log_stage_latency(request_id, "training_coach", started_at)
     elif route == "home":

@@ -1,7 +1,9 @@
 # API Contract
 
 This document describes the local contracts used by Open WebUI, the Personal
-Agent router, the Training Coach API, and the MCP bridge.
+Agent router, the Training Coach API, and the MCP bridge. MCP is the direct
+tool interface for connected assistants; it does not route tool calls through
+the Personal Agent LLM router.
 
 ## Personal Agent OpenAI-Compatible API
 
@@ -187,6 +189,24 @@ rather than empty results.
 
 The `./stack.sh check` command verifies authenticated MCP initialization and
 checks for the required direct tools without sending a prompt to an LLM.
+
+### Sites infrastructure sync helper
+
+`GET` and `POST /mcp/infrastructure/sync` are an OAuth-protected dashboard
+callback helper, not MCP tools. The helper is disabled unless
+`MCP_SYNC_DASHBOARD_CALLBACK` is set and `TRAINING_COACH_URL` points to a local
+host. Requests must use an access token for the configured MCP resource and
+scope, issued to an OAuth client whose redirect URI exactly matches the
+configured callback.
+
+- `GET` is read-only and returns `{"status":"ready","busy":false}` (or
+  `busy:true` while a sync is running).
+- `POST` requires `application/json` with a `days` value of `1`, `3`, or `7`.
+  It forwards the request to the local Training Coach `/sync` endpoint and
+  returns `{"status":"ok","days":N}` when the result is confirmed.
+- Missing/invalid authorization returns `401`; an unauthorized client returns
+  `403`; invalid input returns `400`; a concurrent sync returns `409`. An
+  unconfirmed upstream result returns `504` and is not automatically replayed.
 
 ## Error Handling
 

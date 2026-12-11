@@ -1,0 +1,16 @@
+[Unit]
+Description=Personal Agent MCP Tool Bridge
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/personal-agent
+EnvironmentFile=%h/.config/personal-agent/mcp.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=%h/personal-agent/.venv-mcp/bin/uvicorn mcp_bridge:app --host 127.0.0.1 --port 8102
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

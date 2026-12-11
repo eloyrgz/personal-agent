@@ -1,0 +1,16 @@
+[Unit]
+Description=Intervals.icu Webhook Receiver
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/personal-agent
+EnvironmentFile=%h/.config/personal-agent/mcp.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=%h/personal-agent/.venv-activity/bin/uvicorn --app-dir %h/personal-agent/training-coach-agent intervals_webhook:app --host ${INTERVALS_WEBHOOK_BIND_HOST} --port 8010 --no-access-log
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target
