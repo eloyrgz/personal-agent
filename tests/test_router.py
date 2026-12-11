@@ -92,6 +92,53 @@ class RouterTests(unittest.TestCase):
             {"Authorization": "Bearer coach-secret"},
         )
 
+    def test_training_route_returns_and_logs_fallback_when_coach_fails(self):
+        failures = [
+            app.httpx.ConnectError("coach unavailable"),
+            app.HTTPException(status_code=503, detail="coach returned an error"),
+        ]
+
+        for failure in failures:
+            with self.subTest(failure=type(failure).__name__):
+                request = app.Request(
+                    {
+                        "type": "http",
+                        "headers": [],
+                        "method": "POST",
+                        "path": "/v1/chat/completions",
+                        "query_string": b"",
+                        "server": ("testserver", 80),
+                        "client": ("testclient", 123),
+                        "scheme": "http",
+                        "state": {},
+                    }
+                )
+
+                async def fail_call(*args, **kwargs):
+                    raise failure
+
+                with (
+                    patch.object(app.memory, "get_recent_messages", return_value=[]),
+                    patch.object(app.memory, "search_facts", return_value=[]),
+                    patch.object(app.memory, "log_message") as log_message,
+                    patch.object(app, "call_training_coach", new=fail_call),
+                    patch.object(app.asyncio, "create_task", side_effect=lambda coro: coro.close()),
+                ):
+                    result = asyncio.run(
+                        app.chat_completions(
+                            {"messages": [{"role": "user", "content": "Ayuda con mi entrenamiento"}]},
+                            request,
+                        )
+                    )
+
+                reply = result["choices"][0]["message"]["content"]
+                self.assertIn("no pude procesar tu mensaje", reply)
+                self.assertEqual(
+                    [call.args[1] for call in log_message.call_args_list],
+                    ["user", "assistant"],
+                )
+                self.assertEqual(log_message.call_args_list[1].args[2], reply)
+
 
 async def _no_sleep(_seconds):
     return None

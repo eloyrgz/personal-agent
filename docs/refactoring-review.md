@@ -16,8 +16,10 @@ This document records the current refactoring state of `personal-agent` and
 - `training-coach-agent` owns training memory, tools, injury assessment,
   synchronization, Telegram, and the FastAPI API.
 - `plan_generator` and `ntc_catalog` remain independent submodules.
-- Shared Intervals.icu access and generic pgvector memory are consumed as
-  separate external packages.
+- The shared Intervals.icu client is an external package. The Personal Agent
+  router uses `pgvector-agent-memory`; Training Coach keeps its domain-specific
+  PostgreSQL adapter and loads embeddings only when a semantic feature needs
+  them.
 - The Training Coach bridge and router retain their OpenAI-compatible
   interfaces; Telegram and other existing services remain separate consumers.
 
