@@ -4,6 +4,7 @@ import hashlib
 import importlib
 import os
 import secrets
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -16,6 +17,7 @@ mcp_bridge = importlib.import_module("mcp_bridge")
 from mcp.server.auth.provider import (
     AccessToken,
     AuthorizationParams,
+    AuthorizeError,
     OAuthClientInformationFull,
     TokenError,
 )
@@ -137,6 +139,60 @@ class OAuthProviderTests(unittest.TestCase):
         )
         self.assertIsNotNone(asyncio.run(restarted.load_access_token(tokens.access_token)))
 
+    def test_authorization_rejects_resource_with_wrong_port(self):
+        params = AuthorizationParams(
+            state="state",
+            scopes=[OAUTH_SCOPE],
+            code_challenge="challenge",
+            redirect_uri=self.client.redirect_uris[0],
+            redirect_uri_provided_explicitly=True,
+            resource="https://mcp.example.test:8443/mcp",
+        )
+        with self.assertRaises(AuthorizeError) as error:
+            asyncio.run(self.provider.authorize(self.client, params))
+        self.assertEqual(error.exception.error, "invalid_request")
+
+    def test_public_url_change_invalidates_old_grants_but_keeps_clients(self):
+        _, transaction_id = self._authorize()
+        callback = self.provider.complete_authorization(
+            transaction_id, "owner", "owner-password"
+        )
+        code = parse_qs(urlsplit(callback).query)["code"][0]
+        authorization_code = asyncio.run(
+            self.provider.load_authorization_code(self.client, code)
+        )
+        tokens = asyncio.run(
+            self.provider.exchange_authorization_code(self.client, authorization_code)
+        )
+        refresh_token = asyncio.run(
+            self.provider.load_refresh_token(self.client, tokens.refresh_token)
+        )
+        _, pending_transaction = self._authorize()
+        _, code_transaction = self._authorize()
+        old_callback = self.provider.complete_authorization(
+            code_transaction, "owner", "owner-password"
+        )
+        old_code = parse_qs(urlsplit(old_callback).query)["code"][0]
+
+        migrated = PersonalAgentOAuthProvider(
+            issuer_url="https://mcp.example.test:8443",
+            resource_url="https://mcp.example.test:8443/mcp",
+            database_path=self.database_path,
+            username="owner",
+            password="owner-password",
+        )
+        self.assertIsNotNone(asyncio.run(migrated.get_client(self.client.client_id)))
+        self.assertIsNone(asyncio.run(migrated.load_access_token(tokens.access_token)))
+        self.assertIsNone(
+            asyncio.run(migrated.load_refresh_token(self.client, tokens.refresh_token))
+        )
+        self.assertIsNone(asyncio.run(migrated.load_authorization_code(self.client, old_code)))
+        self.assertIsNone(
+            migrated.complete_authorization(pending_transaction, "owner", "owner-password")
+        )
+        with self.assertRaises(TokenError):
+            asyncio.run(migrated.exchange_refresh_token(self.client, refresh_token, [OAUTH_SCOPE]))
+
     def test_login_transaction_expires_after_five_bad_attempts(self):
         _, transaction_id = self._authorize()
         for _ in range(5):
@@ -196,16 +252,104 @@ class OAuthHttpFlowTests(unittest.TestCase):
     def test_chatgpt_style_authorization_code_pkce_and_refresh_flow(self):
         asyncio.run(self._run_flow())
 
+    def test_explicit_issuer_drives_discovery_and_transport_allowlists(self):
+        origin = "https://alternate.example.test:9443"
+        spec = importlib.util.spec_from_file_location(
+            "mcp_bridge_config_test", Path(mcp_bridge.__file__)
+        )
+        configured_bridge = importlib.util.module_from_spec(spec)
+        with (
+            patch.dict(os.environ, {
+                "MCP_OAUTH_ISSUER_URL": f"{origin}/",
+                "MCP_OAUTH_DB_PATH": str(Path(self.temp_dir.name) / "configured.sqlite3"),
+                "MCP_BRIDGE_TOKEN": "configured-token",
+            }),
+            patch.dict(sys.modules, {spec.name: configured_bridge}),
+            patch("dotenv.load_dotenv"),
+        ):
+            os.environ.pop("MCP_ALLOWED_HOSTS", None)
+            os.environ.pop("MCP_ALLOWED_ORIGINS", None)
+            spec.loader.exec_module(configured_bridge)
+
+        async def check():
+            transport = httpx.ASGITransport(app=configured_bridge.app)
+            async with configured_bridge.app.router.lifespan_context(configured_bridge.app):
+                async with httpx.AsyncClient(transport=transport, base_url=origin) as client:
+                    metadata = await client.get("/.well-known/oauth-authorization-server")
+                    self.assertEqual(metadata.json()["issuer"], f"{origin}/")
+                    resource = await client.get("/.well-known/oauth-protected-resource/mcp")
+                    self.assertEqual(resource.json()["resource"], f"{origin}/mcp")
+                    payload = {
+                        "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                        "params": {
+                            "protocolVersion": "2025-03-26",
+                            "capabilities": {},
+                            "clientInfo": {"name": "port-test", "version": "1"},
+                        },
+                    }
+                    headers = {
+                        "Authorization": "Bearer configured-token",
+                        "Origin": origin,
+                        "Accept": "application/json, text/event-stream",
+                    }
+                    initialized = await client.post("/mcp", json=payload, headers=headers)
+                    self.assertEqual(initialized.status_code, 200)
+                    wrong_origin = await client.post(
+                        "/mcp", json=payload, headers={**headers, "Origin": "https://alternate.example.test"}
+                    )
+                    self.assertEqual(wrong_origin.status_code, 403)
+                    wrong_host = await client.post(
+                        "/mcp", json=payload, headers={**headers, "Host": "alternate.example.test:8443"}
+                    )
+                    self.assertEqual(wrong_host.status_code, 421)
+
+        asyncio.run(check())
+
     async def _run_flow(self):
         transport = httpx.ASGITransport(app=mcp_bridge.app)
         async with httpx.AsyncClient(
             transport=transport,
-            base_url="https://webui.err-hass.duckdns.org",
+            base_url="https://webui.err-hass.duckdns.org:8443",
             follow_redirects=False,
         ) as client:
             metadata = await client.get("/.well-known/oauth-authorization-server")
             self.assertEqual(metadata.status_code, 200)
-            self.assertEqual(metadata.json()["issuer"], "https://webui.err-hass.duckdns.org/")
+            origin = "https://webui.err-hass.duckdns.org:8443"
+            self.assertEqual(metadata.json()["issuer"], f"{origin}/")
+            forwarded = await client.get(
+                "/.well-known/oauth-authorization-server",
+                headers={"X-Forwarded-Host": "untrusted.example", "X-Forwarded-Port": "443"},
+            )
+            self.assertEqual(forwarded.json(), metadata.json())
+            for key, path in (
+                ("authorization_endpoint", "/authorize"),
+                ("token_endpoint", "/token"),
+                ("registration_endpoint", "/register"),
+            ):
+                self.assertEqual(metadata.json()[key], f"{origin}{path}")
+            unauthorized = await client.get("/mcp")
+            self.assertEqual(unauthorized.status_code, 401)
+            self.assertIn(
+                f'resource_metadata="{origin}/.well-known/oauth-protected-resource/mcp"',
+                unauthorized.headers["www-authenticate"],
+            )
+            resource_metadata = await client.get("/.well-known/oauth-protected-resource/mcp")
+            self.assertEqual(resource_metadata.status_code, 200)
+            self.assertEqual(resource_metadata.json()["resource"], f"{origin}/mcp")
+            self.assertEqual(resource_metadata.json()["authorization_servers"], [f"{origin}/"])
+            root_metadata = await client.get("/.well-known/oauth-protected-resource")
+            self.assertEqual(root_metadata.status_code, 200)
+            self.assertEqual(root_metadata.json(), resource_metadata.json())
+            self.assertIn("none", metadata.json()["token_endpoint_auth_methods_supported"])
+            preflight = await client.options(
+                "/.well-known/oauth-protected-resource",
+                headers={
+                    "Origin": "https://chatgpt.com",
+                    "Access-Control-Request-Method": "GET",
+                },
+            )
+            self.assertEqual(preflight.status_code, 200)
+            self.assertEqual(preflight.headers["access-control-allow-origin"], "*")
 
             registration = await client.post(
                 "/register",
@@ -225,6 +369,20 @@ class OAuthHttpFlowTests(unittest.TestCase):
                 hashlib.sha256(verifier.encode()).digest()
             ).decode().rstrip("=")
             redirect_uri = "https://client.example.test/callback"
+            wrong_resource = await client.get(
+                "/authorize",
+                params={
+                    "response_type": "code",
+                    "client_id": client_id,
+                    "redirect_uri": redirect_uri,
+                    "code_challenge": challenge,
+                    "code_challenge_method": "S256",
+                    "resource": "https://webui.err-hass.duckdns.org/mcp",
+                },
+            )
+            self.assertEqual(wrong_resource.status_code, 302)
+            error_params = parse_qs(urlsplit(wrong_resource.headers["location"]).query)
+            self.assertEqual(error_params["error"], ["invalid_request"])
             authorize = await client.get(
                 "/authorize",
                 params={
@@ -235,11 +393,12 @@ class OAuthHttpFlowTests(unittest.TestCase):
                     "code_challenge_method": "S256",
                     "state": "chatgpt-state",
                     "scope": "personal-agent",
-                    "resource": "https://webui.err-hass.duckdns.org/mcp",
+                    "resource": f"{origin}/mcp",
                 },
             )
             self.assertEqual(authorize.status_code, 302)
             consent_location = urlsplit(authorize.headers["location"])
+            self.assertEqual(consent_location.netloc, "webui.err-hass.duckdns.org:8443")
 
             consent = await client.get(
                 f"{consent_location.path}?{consent_location.query}"
@@ -274,6 +433,8 @@ class OAuthHttpFlowTests(unittest.TestCase):
             tokens = token_response.json()
             self.assertIn("access_token", tokens)
             self.assertIn("refresh_token", tokens)
+            access = await self.provider.load_access_token(tokens["access_token"])
+            self.assertEqual(access.resource, f"{origin}/mcp")
 
             refresh = await client.post(
                 "/token",
@@ -285,6 +446,8 @@ class OAuthHttpFlowTests(unittest.TestCase):
             )
             self.assertEqual(refresh.status_code, 200)
             self.assertNotEqual(refresh.json()["refresh_token"], tokens["refresh_token"])
+            refreshed_access = await self.provider.load_access_token(refresh.json()["access_token"])
+            self.assertEqual(refreshed_access.resource, f"{origin}/mcp")
 
             unauthorized = await client.get("/mcp")
             self.assertEqual(unauthorized.status_code, 401)

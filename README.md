@@ -65,7 +65,7 @@ as the password. The username is `MCP_OAUTH_USERNAME` (default `owner`).
 clients, `Authorization: Bearer <MCP_BRIDGE_TOKEN>`.
 
 For ChatGPT or Claude, add a remote MCP connector using
-`https://webui.err-hass.duckdns.org/mcp` and complete the OAuth consent flow
+`https://webui.err-hass.duckdns.org:8443/mcp` and complete the OAuth consent flow
 with the owner username and password. The public endpoint must use HTTPS, and
 the Home Assistant NGINX proxy must forward `/mcp` and the OAuth routes listed
 in [`deploy/openwebui.conf`](deploy/openwebui.conf) to port 8102. OAuth
@@ -73,6 +73,14 @@ discovery, authorization-code/PKCE login, and dynamic client registration are
 handled by the bridge. The connected ChatGPT/Claude model decides when to call
 the exposed tools; the local MCP bridge executes them. These calls do not pass
 through the LLM-backed Personal Agent router.
+
+Set `MCP_OAUTH_ISSUER_URL=https://webui.err-hass.duckdns.org:8443` in the
+bridge's active environment file. All advertised OAuth URLs and the MCP
+resource identifier derive from this origin, not incoming proxy headers.
+Host and Origin allowlists default to this configuration; explicit overrides
+must include the external port. See the
+[public URL migration audit](docs/DIETPI_MCP.md#public-url-and-external-port-migration)
+for deployment checks and effects on other services.
 
 The MCP server exposes direct tools in three groups: Training Coach (including
 `query_wellness`), plan management, and NTC workouts. See the [MCP section of
@@ -118,10 +126,12 @@ Use an external connection with:
 ## Remote access
 
 Open WebUI is reachable over HTTPS from outside the LAN at
-`https://webui.err-hass.duckdns.org/`, proxied by the existing Home Assistant
-Nginx add-on on the Raspberry Pi via SNI on port 443 (same port already used
-for Home Assistant remote access). See `/memories/repo/infra-raspberry-pi.md`
-for the add-on/config details.
+`https://webui.err-hass.duckdns.org:8443/`, proxied by the Home Assistant
+NGINX add-on on the Raspberry Pi. The router maps external TCP 8443 to
+internal TCP 443; keep NGINX's TLS listener on 443. Set the Open WebUI
+container's `WEBUI_URL` to the new origin (setting it only in the Python
+project's `.env` does not update that container). Its internal API connection
+to `http://host.containers.internal:8101/v1` remains unchanged.
 
 ### Sincronización desde Sites
 

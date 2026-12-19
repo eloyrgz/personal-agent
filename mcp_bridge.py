@@ -14,14 +14,18 @@ import time
 import uuid
 from pathlib import Path
 from typing import Any, get_type_hints
+from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
 import uvicorn
 from mcp.server.fastmcp import FastMCP
-from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions
+from mcp.server.auth.handlers.metadata import MetadataHandler
+from mcp.server.auth.routes import build_metadata, cors_middleware
+from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, RevocationOptions
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse
+from starlette.routing import Route
 
 load_dotenv()
 
@@ -58,21 +62,32 @@ from mcp_oauth import (
 MCP_BRIDGE_PORT = int(os.getenv("MCP_BRIDGE_PORT", "8102"))
 MCP_BRIDGE_TOKEN = os.getenv("MCP_BRIDGE_TOKEN", "")
 MCP_OAUTH_ISSUER_URL = os.getenv(
-    "MCP_OAUTH_ISSUER_URL", "https://webui.err-hass.duckdns.org"
+    "MCP_OAUTH_ISSUER_URL", "https://webui.err-hass.duckdns.org:8443"
 ).rstrip("/")
+_public_url = urlsplit(MCP_OAUTH_ISSUER_URL)
+if (
+    _public_url.scheme != "https"
+    or not _public_url.hostname
+    or _public_url.username
+    or _public_url.password
+    or _public_url.path
+    or _public_url.query
+    or _public_url.fragment
+):
+    raise ValueError("MCP_OAUTH_ISSUER_URL must be a public HTTPS origin, including its external port")
 MCP_ALLOWED_HOSTS = [
     host.strip()
     for host in os.getenv(
         "MCP_ALLOWED_HOSTS",
         "127.0.0.1,127.0.0.1:*,192.168.0.2,192.168.0.2:*,"
-        "webui.err-hass.duckdns.org,webui.err-hass.duckdns.org:*",
+        f"{_public_url.hostname},{_public_url.netloc}",
     ).split(",")
     if host.strip()
 ]
 MCP_ALLOWED_ORIGINS = [
     origin.strip()
     for origin in os.getenv(
-        "MCP_ALLOWED_ORIGINS", "https://webui.err-hass.duckdns.org"
+        "MCP_ALLOWED_ORIGINS", MCP_OAUTH_ISSUER_URL
     ).split(",")
     if origin.strip()
 ]
@@ -109,20 +124,21 @@ oauth_provider = PersonalAgentOAuthProvider(
     static_token=MCP_BRIDGE_TOKEN,
 )
 
+oauth_settings = AuthSettings(
+    issuer_url=MCP_OAUTH_ISSUER_URL,
+    resource_server_url=MCP_OAUTH_RESOURCE_URL,
+    validate_token_resource=True,
+    required_scopes=[OAUTH_SCOPE],
+    client_registration_options=ClientRegistrationOptions(
+        enabled=True,
+        valid_scopes=[OAUTH_SCOPE],
+        default_scopes=[OAUTH_SCOPE],
+    ),
+)
 mcp = FastMCP(
     "personal-agent-bridge",
     auth_server_provider=oauth_provider,
-    auth=AuthSettings(
-        issuer_url=MCP_OAUTH_ISSUER_URL,
-        resource_server_url=MCP_OAUTH_RESOURCE_URL,
-        validate_token_resource=True,
-        required_scopes=[OAUTH_SCOPE],
-        client_registration_options=ClientRegistrationOptions(
-            enabled=True,
-            valid_scopes=[OAUTH_SCOPE],
-            default_scopes=[OAUTH_SCOPE],
-        ),
-    ),
+    auth=oauth_settings,
     transport_security=TransportSecuritySettings(
         enable_dns_rebinding_protection=True,
         allowed_hosts=MCP_ALLOWED_HOSTS,
@@ -238,6 +254,40 @@ async def oauth_consent(request: Request):
 
 
 app = mcp.streamable_http_app()
+protected_resource_route = next(
+    route
+    for route in app.routes
+    if isinstance(route, Route)
+    and route.path == "/.well-known/oauth-protected-resource/mcp"
+)
+app.add_route(
+    "/.well-known/oauth-protected-resource",
+    protected_resource_route.endpoint,
+    methods=["GET", "OPTIONS"],
+)
+authorization_metadata = build_metadata(
+    oauth_settings.issuer_url,
+    oauth_settings.service_documentation_url,
+    oauth_settings.client_registration_options or ClientRegistrationOptions(),
+    oauth_settings.revocation_options or RevocationOptions(),
+)
+# The SDK accepts PKCE public clients but omits "none" from its default metadata.
+authorization_metadata.token_endpoint_auth_methods_supported = [
+    "none", "client_secret_post", "client_secret_basic"
+]
+authorization_metadata_route = Route(
+    "/.well-known/oauth-authorization-server",
+    endpoint=cors_middleware(
+        MetadataHandler(authorization_metadata).handle, ["GET", "OPTIONS"]
+    ),
+    methods=["GET", "OPTIONS"],
+)
+app.router.routes = [
+    authorization_metadata_route
+    if isinstance(route, Route) and route.path == authorization_metadata_route.path
+    else route
+    for route in app.routes
+]
 app.add_route("/health", health, methods=["GET"])
 app.add_route(
     "/mcp/infrastructure/sync",

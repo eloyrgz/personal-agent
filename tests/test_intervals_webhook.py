@@ -3,6 +3,7 @@ import os
 import sys
 import unittest
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 from unittest.mock import MagicMock, patch
 
 import httpx
@@ -49,6 +50,25 @@ class IntervalsWebhookTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 400)
 
+    def test_configured_external_port_is_used_for_authorization_and_exchange(self):
+        redirect_uri = "https://intervals-webhook.err-hass.duckdns.org:8443/oauth/callback"
+        token_response = MagicMock()
+        token_response.json.return_value = {"scope": "ACTIVITY:READ", "athlete": {"id": "123"}}
+        with (
+            patch.dict(os.environ, {
+                "INTERVALS_OAUTH_CLIENT_ID": "client123",
+                "INTERVALS_OAUTH_CLIENT_SECRET": "client-secret",
+                "INTERVALS_OAUTH_REDIRECT_URI": redirect_uri,
+            }),
+            patch.object(intervals_webhook.requests, "post", return_value=token_response) as exchange,
+        ):
+            start = self.get("/oauth/start")
+            params = parse_qs(urlsplit(start.headers["location"]).query)
+            self.assertEqual(params["redirect_uri"], [redirect_uri])
+            callback = self.get(f"/oauth/callback?code=test-code&state={params['state'][0]}")
+        self.assertEqual(callback.status_code, 200)
+        self.assertEqual(exchange.call_args.kwargs["data"]["redirect_uri"], redirect_uri)
+
     def test_oauth_callback_rejects_missing_activity_read_scope(self):
         with patch.dict(os.environ, {"INTERVALS_OAUTH_CLIENT_ID": "client123"}):
             start_response = self.get("/oauth/start")
@@ -71,6 +91,26 @@ class IntervalsWebhookTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 403)
         self.assertNotIn("do-not-display-or-store", response.text)
+
+    def test_oauth_callback_accepts_activity_write_scope(self):
+        with patch.dict(os.environ, {"INTERVALS_OAUTH_CLIENT_ID": "client123"}):
+            start = self.get("/oauth/start")
+        state = parse_qs(urlsplit(start.headers["location"]).query)["state"][0]
+        token_response = MagicMock()
+        token_response.json.return_value = {
+            "scope": "ACTIVITY:WRITE",
+            "athlete": {"id": "2049151"},
+        }
+        with (
+            patch.dict(os.environ, {
+                "INTERVALS_OAUTH_CLIENT_ID": "client123",
+                "INTERVALS_OAUTH_CLIENT_SECRET": "client-secret",
+            }),
+            patch.object(intervals_webhook.requests, "post", return_value=token_response),
+        ):
+            response = self.get(f"/oauth/callback?code=one-time-code&state={state}")
+
+        self.assertEqual(response.status_code, 200)
 
     def test_oauth_callback_returns_controlled_error_when_exchange_fails(self):
         with patch.dict(os.environ, {"INTERVALS_OAUTH_CLIENT_ID": "client123"}):

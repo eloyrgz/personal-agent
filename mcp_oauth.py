@@ -17,6 +17,7 @@ from mcp.server.auth.provider import (
     AccessToken,
     AuthorizationCode,
     AuthorizationParams,
+    AuthorizeError,
     OAuthAuthorizationServerProvider,
     RefreshToken,
     TokenError,
@@ -135,6 +136,8 @@ class PersonalAgentOAuthProvider(
         if not client.client_id:
             raise ValueError("OAuth client is missing client_id")
         redirect_uri = client.validate_redirect_uri(params.redirect_uri)
+        if params.resource is not None and params.resource != self.resource_url:
+            raise AuthorizeError("invalid_request", "Resource does not match this MCP server")
         requested_scopes = params.scopes or [OAUTH_SCOPE]
         if requested_scopes != [OAUTH_SCOPE] and set(requested_scopes) != {OAUTH_SCOPE}:
             raise ValueError("Unsupported OAuth scope")
@@ -208,6 +211,13 @@ class PersonalAgentOAuthProvider(
                 return None
 
             authorization = json.loads(row["authorization_json"])
+            if authorization["resource"] != self.resource_url:
+                connection.execute(
+                    "DELETE FROM pending_authorizations WHERE transaction_id = ?",
+                    (transaction_id,),
+                )
+                connection.commit()
+                return None
             code_value = secrets.token_urlsafe(32)
             code = AuthorizationCode(
                 code=code_value,
@@ -255,7 +265,10 @@ class PersonalAgentOAuthProvider(
         if not row or row["expires_at"] <= time.time():
             return None
         code_data = json.loads(row["code_json"])
-        if code_data["client_id"] != client.client_id:
+        if (
+            code_data["client_id"] != client.client_id
+            or code_data.get("resource") != self.resource_url
+        ):
             return None
         return AuthorizationCode(code=authorization_code, **code_data)
 
@@ -264,6 +277,8 @@ class PersonalAgentOAuthProvider(
         client: OAuthClientInformationFull,
         authorization_code: AuthorizationCode,
     ) -> OAuthToken:
+        if authorization_code.resource != self.resource_url:
+            raise TokenError("invalid_grant", "Authorization code resource no longer matches this MCP server")
         code_hash = _token_hash(authorization_code.code)
         failure: str | None = None
         with self._connect() as connection:
@@ -280,9 +295,12 @@ class PersonalAgentOAuthProvider(
                 failure = "Authorization code is invalid or expired"
             else:
                 code_data = json.loads(row["code_json"])
-                if code_data["client_id"] != client.client_id:
+                if (
+                    code_data["client_id"] != client.client_id
+                    or code_data.get("resource") != self.resource_url
+                ):
                     connection.rollback()
-                    failure = "Authorization code belongs to another client"
+                    failure = "Authorization code client or resource does not match"
                 else:
                     connection.execute(
                         "DELETE FROM oauth_codes WHERE code_hash = ?", (code_hash,)
@@ -307,7 +325,12 @@ class PersonalAgentOAuthProvider(
                 "SELECT * FROM oauth_refresh_tokens WHERE token_hash = ?",
                 (_token_hash(refresh_token),),
             ).fetchone()
-        if not row or row["expires_at"] <= int(time.time()) or row["client_id"] != client.client_id:
+        if (
+            not row
+            or row["expires_at"] <= int(time.time())
+            or row["client_id"] != client.client_id
+            or row["resource"] != self.resource_url
+        ):
             return None
         return RefreshToken(
             token=refresh_token,
@@ -324,18 +347,21 @@ class PersonalAgentOAuthProvider(
         refresh_token: RefreshToken,
         scopes: list[str],
     ) -> OAuthToken:
+        if refresh_token.resource != self.resource_url:
+            raise TokenError("invalid_grant", "Refresh token resource no longer matches this MCP server")
         token_hash = _token_hash(refresh_token.token)
         failure: str | None = None
         with self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
-                "SELECT client_id, expires_at FROM oauth_refresh_tokens WHERE token_hash = ?",
+                "SELECT client_id, expires_at, resource FROM oauth_refresh_tokens WHERE token_hash = ?",
                 (token_hash,),
             ).fetchone()
             if (
                 not row
                 or row["client_id"] != client.client_id
                 or row["expires_at"] <= int(time.time())
+                or row["resource"] != self.resource_url
             ):
                 connection.rollback()
                 failure = "Refresh token is invalid or expired"
@@ -376,6 +402,8 @@ class PersonalAgentOAuthProvider(
                     resource=self.resource_url,
                     subject="local-owner",
                 )
+            return None
+        if row["resource"] != self.resource_url:
             return None
         return AccessToken(
             token=token,

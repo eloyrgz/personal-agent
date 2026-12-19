@@ -132,7 +132,7 @@ caller does not provide one.
 
 Local base URL: `http://127.0.0.1:8102`
 
-Remote MCP URL: `https://webui.err-hass.duckdns.org/mcp`
+Remote MCP URL: `https://webui.err-hass.duckdns.org:8443/mcp`
 
 - `GET /health` is public and returns the service status.
 - `/mcp` is the MCP Streamable HTTP endpoint. It exposes tools directly; it
@@ -142,10 +142,19 @@ Remote MCP URL: `https://webui.err-hass.duckdns.org/mcp`
   authorization code with PKCE. The bridge supports dynamic client
   registration. The public endpoint must use HTTPS, with the MCP and OAuth
   routes forwarded to port 8102 by the reverse proxy.
+- `MCP_OAUTH_ISSUER_URL` is the public HTTPS origin, including the external
+  port, and defaults to `https://webui.err-hass.duckdns.org:8443`. Discovery,
+  consent URLs, and the resource identifier derive from it. NGINX preserves
+  the original `Host` (including its port); forwarded headers do not override
+  the configured issuer. Default host/origin allowlists follow the issuer.
 - OAuth discovery and authorization routes include
   `/.well-known/oauth-authorization-server`,
-  `/.well-known/oauth-protected-resource/mcp`, `/register`, `/authorize`,
+  `/.well-known/oauth-protected-resource/mcp` and its root discovery alias
+  `/.well-known/oauth-protected-resource`, `/register`, `/authorize`,
   `/token`, and `/oauth/consent`.
+- Both protected-resource discovery paths return the same JSON, not the
+  Open WebUI HTML fallback. Authorization metadata advertises `none`,
+  `client_secret_post` and `client_secret_basic`; public clients use PKCE.
 - The owner login uses `MCP_OAUTH_USERNAME` (default `owner`) and
   `MCP_OAUTH_PASSWORD`. If the password is unset, `MCP_BRIDGE_TOKEN` is used
   instead. OAuth access tokens expire after one hour; refresh tokens expire
@@ -153,6 +162,12 @@ Remote MCP URL: `https://webui.err-hass.duckdns.org/mcp`
   the local SQLite database configured by `MCP_OAUTH_DB_PATH` (default
   `~/.local/state/personal-agent/mcp-oauth.sqlite3`); token values are stored
   as hashes.
+- Authorization requests specifying a different resource are rejected.
+  Changing the public origin invalidates old-resource access tokens, refresh
+  tokens, pending consent transactions, and authorization codes; they are
+  never rewritten to the new audience. Client registrations remain stored
+  and may authorize again if their callbacks are unchanged. Recreate remote
+  connectors to clear cached discovery and obtain new tokens.
 - Local clients may authenticate with
   `Authorization: Bearer <MCP_BRIDGE_TOKEN>` when that token is configured.
   `/health` remains public.
