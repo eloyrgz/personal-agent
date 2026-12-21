@@ -380,6 +380,12 @@ It is not a route for public plugin submission or distribution.
    and check that polling is authenticated. Keep the service running while
    creating the plugin and making calls. The unit starts after the MCP
    bridge and follows its explicit stops/restarts.
+   Before each start, it checks the public OAuth resource and authorization
+   metadata using `MCP_OAUTH_ISSUER_URL` from `mcp.env`. If discovery is
+   unavailable, systemd retries every 15 seconds without a start limit;
+   inspect the tunnel journal if it remains unavailable. This avoids starting
+   with incomplete metadata after a reboot, but cannot guarantee availability
+   if the public endpoint fails after the check.
 7. In ChatGPT's Add custom MCP server dialog, select **Connection: Tunnel**,
    select the same tunnel, and configure OAuth. Confirm workspace association
    if it is not listed. Verify a real read-only tool call before considering

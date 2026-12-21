@@ -4,14 +4,16 @@ After=network-online.target personal-agent-mcp-bridge.service
 Wants=network-online.target
 Requires=personal-agent-mcp-bridge.service
 PartOf=personal-agent-mcp-bridge.service
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
 WorkingDirectory=%h/personal-agent
 EnvironmentFile=%h/.config/personal-agent/tunnel.env
+ExecStartPre=%h/personal-agent/.venv-mcp/bin/python %h/personal-agent/deploy/dietpi/check_tunnel_oauth.py
 ExecStart=%h/.local/bin/tunnel-client run --profile personal-agent
 Restart=on-failure
-RestartSec=5
+RestartSec=15
 UMask=0077
 
 [Install]
