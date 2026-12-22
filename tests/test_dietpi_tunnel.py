@@ -7,7 +7,7 @@ from urllib.error import URLError
 from deploy.dietpi.check_tunnel_oauth import check_oauth_discovery
 
 
-ISSUER = "https://example.test:8443"
+ISSUER = "https://example.test"
 
 
 def response(data):

@@ -60,7 +60,7 @@ class OAuthProviderTests(unittest.TestCase):
             code_challenge=challenge,
             redirect_uri=redirect_uri,
             redirect_uri_provided_explicitly=True,
-            resource="https://mcp.example.test/mcp",
+            resource=self.provider.resource_url,
         )
         consent_url = asyncio.run(self.provider.authorize(self.client, params))
         transaction_id = parse_qs(urlsplit(consent_url).query)["tx"][0]
@@ -153,6 +153,13 @@ class OAuthProviderTests(unittest.TestCase):
         self.assertEqual(error.exception.error, "invalid_request")
 
     def test_public_url_change_invalidates_old_grants_but_keeps_clients(self):
+        self.provider = PersonalAgentOAuthProvider(
+            issuer_url="https://mcp.example.test:8443",
+            resource_url="https://mcp.example.test:8443/mcp",
+            database_path=self.database_path,
+            username="owner",
+            password="owner-password",
+        )
         _, transaction_id = self._authorize()
         callback = self.provider.complete_authorization(
             transaction_id, "owner", "owner-password"
@@ -175,8 +182,8 @@ class OAuthProviderTests(unittest.TestCase):
         old_code = parse_qs(urlsplit(old_callback).query)["code"][0]
 
         migrated = PersonalAgentOAuthProvider(
-            issuer_url="https://mcp.example.test:8443",
-            resource_url="https://mcp.example.test:8443/mcp",
+            issuer_url="https://mcp.example.test",
+            resource_url="https://mcp.example.test/mcp",
             database_path=self.database_path,
             username="owner",
             password="owner-password",
@@ -252,6 +259,34 @@ class OAuthHttpFlowTests(unittest.TestCase):
     def test_chatgpt_style_authorization_code_pkce_and_refresh_flow(self):
         asyncio.run(self._run_flow())
 
+    def test_default_origin_allows_portless_mcp_and_rejects_old_origin(self):
+        async def check():
+            origin = "https://webui.err-hass.duckdns.org"
+            transport = httpx.ASGITransport(app=mcp_bridge.app)
+            async with mcp_bridge.app.router.lifespan_context(mcp_bridge.app):
+                async with httpx.AsyncClient(transport=transport, base_url=origin) as client:
+                    payload = {
+                        "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                        "params": {
+                            "protocolVersion": "2025-03-26",
+                            "capabilities": {},
+                            "clientInfo": {"name": "port-test", "version": "1"},
+                        },
+                    }
+                    headers = {
+                        "Authorization": "Bearer test-static-token",
+                        "Origin": origin,
+                        "Accept": "application/json, text/event-stream",
+                    }
+                    response = await client.post("/mcp", json=payload, headers=headers)
+                    self.assertEqual(response.status_code, 200)
+                    response = await client.post(
+                        "/mcp", json=payload, headers={**headers, "Origin": f"{origin}:8443"}
+                    )
+                    self.assertEqual(response.status_code, 403)
+
+        asyncio.run(check())
+
     def test_explicit_issuer_drives_discovery_and_transport_allowlists(self):
         origin = "https://alternate.example.test:9443"
         spec = importlib.util.spec_from_file_location(
@@ -309,12 +344,12 @@ class OAuthHttpFlowTests(unittest.TestCase):
         transport = httpx.ASGITransport(app=mcp_bridge.app)
         async with httpx.AsyncClient(
             transport=transport,
-            base_url="https://webui.err-hass.duckdns.org:8443",
+            base_url="https://webui.err-hass.duckdns.org",
             follow_redirects=False,
         ) as client:
             metadata = await client.get("/.well-known/oauth-authorization-server")
             self.assertEqual(metadata.status_code, 200)
-            origin = "https://webui.err-hass.duckdns.org:8443"
+            origin = "https://webui.err-hass.duckdns.org"
             self.assertEqual(metadata.json()["issuer"], f"{origin}/")
             forwarded = await client.get(
                 "/.well-known/oauth-authorization-server",
@@ -377,7 +412,7 @@ class OAuthHttpFlowTests(unittest.TestCase):
                     "redirect_uri": redirect_uri,
                     "code_challenge": challenge,
                     "code_challenge_method": "S256",
-                    "resource": "https://webui.err-hass.duckdns.org/mcp",
+                    "resource": "https://webui.err-hass.duckdns.org:8443/mcp",
                 },
             )
             self.assertEqual(wrong_resource.status_code, 302)
@@ -398,7 +433,7 @@ class OAuthHttpFlowTests(unittest.TestCase):
             )
             self.assertEqual(authorize.status_code, 302)
             consent_location = urlsplit(authorize.headers["location"])
-            self.assertEqual(consent_location.netloc, "webui.err-hass.duckdns.org:8443")
+            self.assertEqual(consent_location.netloc, "webui.err-hass.duckdns.org")
 
             consent = await client.get(
                 f"{consent_location.path}?{consent_location.query}"
