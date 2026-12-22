@@ -132,7 +132,7 @@ caller does not provide one.
 
 Local base URL: `http://127.0.0.1:8102`
 
-Remote MCP URL: `https://webui.err-hass.duckdns.org:8443/mcp`
+Remote MCP URL: `https://webui.err-hass.duckdns.org/mcp`
 
 - `GET /health` is public and returns the service status.
 - `/mcp` is the MCP Streamable HTTP endpoint. It exposes tools directly; it
@@ -142,8 +142,8 @@ Remote MCP URL: `https://webui.err-hass.duckdns.org:8443/mcp`
   authorization code with PKCE. The bridge supports dynamic client
   registration. The public endpoint must use HTTPS, with the MCP and OAuth
   routes forwarded to port 8102 by the reverse proxy.
-- `MCP_OAUTH_ISSUER_URL` is the public HTTPS origin, including the external
-  port, and defaults to `https://webui.err-hass.duckdns.org:8443`. Discovery,
+- `MCP_OAUTH_ISSUER_URL` is the public HTTPS origin, including any nonstandard
+  external port, and defaults to `https://webui.err-hass.duckdns.org`. Discovery,
   consent URLs, and the resource identifier derive from it. NGINX preserves
   the original `Host` (including its port); forwarded headers do not override
   the configured issuer. Default host/origin allowlists follow the issuer.

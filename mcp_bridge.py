@@ -62,7 +62,7 @@ from mcp_oauth import (
 MCP_BRIDGE_PORT = int(os.getenv("MCP_BRIDGE_PORT", "8102"))
 MCP_BRIDGE_TOKEN = os.getenv("MCP_BRIDGE_TOKEN", "")
 MCP_OAUTH_ISSUER_URL = os.getenv(
-    "MCP_OAUTH_ISSUER_URL", "https://webui.err-hass.duckdns.org:8443"
+    "MCP_OAUTH_ISSUER_URL", "https://webui.err-hass.duckdns.org"
 ).rstrip("/")
 _public_url = urlsplit(MCP_OAUTH_ISSUER_URL)
 if (
@@ -74,7 +74,7 @@ if (
     or _public_url.query
     or _public_url.fragment
 ):
-    raise ValueError("MCP_OAUTH_ISSUER_URL must be a public HTTPS origin, including its external port")
+    raise ValueError("MCP_OAUTH_ISSUER_URL must be a public HTTPS origin")
 MCP_ALLOWED_HOSTS = [
     host.strip()
     for host in os.getenv(

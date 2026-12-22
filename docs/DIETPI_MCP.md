@@ -96,8 +96,7 @@ for `MCP_BRIDGE_TOKEN` and `MCP_OAUTH_PASSWORD`; the token is not the database
 password. Do not add OpenAI or Telegram credentials to this MCP-only
 configuration.
 
-The current public origin is `https://webui.err-hass.duckdns.org:8443`.
-Do not omit `:8443` in either the issuer or allowed origin. The bridge also
+The public origin is `https://webui.err-hass.duckdns.org`. The bridge also
 derives its default host/origin allowlists from the configured issuer.
 
 Link the ignored project `.env` to this same private file so the tool modules
@@ -162,43 +161,33 @@ to register it with the Pi.
 
 ## Public URL and external port migration
 
-The router now forwards external TCP **8443** to NGINX's internal TCP **443**.
-Do not change the NGINX `listen 443 ssl` directives or the internal upstream
-ports. The repository's public MCP URL is now
-`https://webui.err-hass.duckdns.org:8443/mcp`.
+The router forwards external TCP **443** to NGINX's internal TCP **443**.
+Keep the NGINX `listen 443 ssl` directives and internal upstream ports.
+The public MCP URL is `https://webui.err-hass.duckdns.org/mcp`.
 
 ### Root cause and corrected discovery
 
 The bridge passes `MCP_OAUTH_ISSUER_URL` and its derived `/mcp` resource to
-the MCP SDK. The old default omitted the external port, and both local
-dotenv files inspected during this audit left that variable unset. Public
-requests on 8443 returned HTTP 401 with portless `resource_metadata`, and
-both metadata documents advertised portless URLs. Forwarded headers alone
-cannot correct these explicitly configured values.
-
-The tracked proxy previously used `Host 127.0.0.1` for MCP/OAuth and `$host`
-for Open WebUI; neither preserved the client's complete authority.
-[`../deploy/openwebui.conf`](../deploy/openwebui.conf) now uses `$http_host`
-for `Host` and `X-Forwarded-Host`, preserves the HTTPS scheme, and explicitly
-sets `X-Forwarded-Port 8443`. NAT does not tell NGINX the external port:
-`$server_port` would still be 443. The forwarded-port setting assumes this
-8443 deployment; adjust it if the external mapping changes.
+the MCP SDK. Forwarded headers cannot correct a stale configured issuer.
+[`../deploy/openwebui.conf`](../deploy/openwebui.conf) preserves `$http_host`
+and the HTTPS scheme, and sets `X-Forwarded-Port 443`. If the external mapping
+changes again, update the issuer, allowlists and forwarded port together.
 
 With the configured origin, discovery must return:
 
 | Value | Expected public URL |
 |---|---|
-| `WWW-Authenticate` resource metadata | `https://webui.err-hass.duckdns.org:8443/.well-known/oauth-protected-resource/mcp` |
-| Root protected-resource discovery alias | `https://webui.err-hass.duckdns.org:8443/.well-known/oauth-protected-resource` |
-| Protected resource identifier / token audience | `https://webui.err-hass.duckdns.org:8443/mcp` |
-| Authorization server issuer | `https://webui.err-hass.duckdns.org:8443/` |
-| Authorization endpoint | `https://webui.err-hass.duckdns.org:8443/authorize` |
-| Token endpoint | `https://webui.err-hass.duckdns.org:8443/token` |
-| Dynamic registration endpoint | `https://webui.err-hass.duckdns.org:8443/register` |
-| Owner consent | `https://webui.err-hass.duckdns.org:8443/oauth/consent?tx=...` |
+| `WWW-Authenticate` resource metadata | `https://webui.err-hass.duckdns.org/.well-known/oauth-protected-resource/mcp` |
+| Root protected-resource discovery alias | `https://webui.err-hass.duckdns.org/.well-known/oauth-protected-resource` |
+| Protected resource identifier / token audience | `https://webui.err-hass.duckdns.org/mcp` |
+| Authorization server issuer | `https://webui.err-hass.duckdns.org/` |
+| Authorization endpoint | `https://webui.err-hass.duckdns.org/authorize` |
+| Token endpoint | `https://webui.err-hass.duckdns.org/token` |
+| Dynamic registration endpoint | `https://webui.err-hass.duckdns.org/register` |
+| Owner consent | `https://webui.err-hass.duckdns.org/oauth/consent?tx=...` |
 
 The SDK normalizes the issuer to a trailing slash. Keep the issuer returned
-by discovery consistent; the non-default port must remain present everywhere.
+by discovery consistent and use the same portless origin everywhere.
 Both protected-resource paths return the same JSON. Proxy the root alias to
 the bridge too: Open WebUI otherwise returns HTML with HTTP 200 there, which
 can break clients using root discovery. Authorization metadata advertises the
@@ -213,25 +202,21 @@ token; it does not independently validate the optional token-request
 
 | Area | Finding and action |
 |---|---|
-| MCP and OAuth | Set the issuer in the active systemd environment file, restart the bridge, and update/recreate ChatGPT/Claude/Sites connections. Default allowlists follow the issuer; explicit `MCP_ALLOWED_ORIGINS` values must use the new exact origin. Explicit host lists must allow the host with `:8443`. |
+| MCP and OAuth | Set the issuer in the active systemd environment file, restart the bridge, and update/recreate ChatGPT/Claude/Sites connections. Default allowlists follow the issuer; explicit `MCP_ALLOWED_ORIGINS` values must use the new exact origin and host lists must allow the portless public host. |
 | Persisted OAuth state | Existing SQLite client registrations can remain if client callbacks are unchanged. Old-resource tokens/codes/consent requests are rejected; obtain fresh consent and tokens. Do not relabel old tokens or delete the whole database. Back up it privately before deployment. The local static bearer token is unchanged and uses the current resource. |
-| OAuth callbacks / Sites | Client redirect URIs belong to the client, not the MCP server; do not append 8443 to ChatGPT/Claude/Sites callbacks automatically. Change registrations only if their actual callback changes. `MCP_SYNC_DASHBOARD_CALLBACK` remains an exact client-callback check; the sync helper uses the current MCP resource and a loopback coach URL. |
-| Open WebUI | Its deployed container/configuration is not tracked here. Set its public `WEBUI_URL` to `https://webui.err-hass.duckdns.org:8443` and review persisted/admin external URLs, OAuth provider callbacks, and version-specific origin settings. Container-side API URLs (`host.containers.internal:8101/v1`) and model IDs do not change. Restart/recreate only the relevant container after preserving its data. |
-| Home Assistant | The router calls configurable `HOME_ASSISTANT_URL` (default local port 8123), so LAN calls do not change. Review Home Assistant's externally managed `external_url`, app URLs, `trusted_proxies`, CORS, REST commands, automations and agent integration `agent_url` if they use the changed public authority. Trusted proxies identify the proxy IP/network, not 8443. The HA add-on's own virtual host is not included in this repository. |
+| OAuth callbacks / Sites | Client redirect URIs belong to the client, not the MCP server. Change registrations only if their actual callback changes. `MCP_SYNC_DASHBOARD_CALLBACK` remains an exact client-callback check; the sync helper uses the current MCP resource and a loopback coach URL. |
+| Open WebUI | Its deployed container/configuration is not tracked here. Set its public `WEBUI_URL` to `https://webui.err-hass.duckdns.org` and review persisted/admin external URLs, OAuth provider callbacks, and version-specific origin settings. Container-side API URLs (`host.containers.internal:8101/v1`) and model IDs do not change. Restart/recreate only the relevant container after preserving its data. |
+| Home Assistant | The router calls configurable `HOME_ASSISTANT_URL` (default local port 8123), so LAN calls do not change. Review Home Assistant's externally managed `external_url`, app URLs, `trusted_proxies`, CORS, REST commands, automations and agent integration `agent_url` if they use the changed public authority. Trusted proxies identify the proxy IP/network. The HA add-on's own virtual host is not included in this repository. |
 | Training Coach / API bridges | Chat, sync, model endpoints and health checks use loopback/LAN ports 8000, 8100, 8101 and 8102. Do not replace these with the public URL. Outbound OpenAI, Supabase, Intervals.icu and Resend endpoints are independent. Custom environment overrides using the old public origin need manual review. |
-| Intervals webhook / OAuth | A second vhost, `intervals-webhook.err-hass.duckdns.org`, listens internally on 443. If it shares the same external mapping, change the registered webhook to `https://intervals-webhook.err-hass.duckdns.org:8443/webhooks/intervals/activity`, register the exact `:8443/oauth/callback` URL in the approved Intervals app, and set `INTERVALS_OAUTH_REDIRECT_URI` to that callback in the receiver's environment. Authorization and token exchange both use the setting. Its default remains the old callback for deployments not migrating this hostname. Use the port-bearing `/oauth/start` URL and restart any in-progress OAuth flow. |
-| WebSocket / SSE | Open WebUI proxy Upgrade/Connection headers remain intact; browser-relative URLs retain 8443. MCP Streamable HTTP/SSE retains HTTP/1.1, disabled buffering and the existing timeout. Update externally configured absolute `wss://`/HTTPS URLs; no hardcoded local public WebSocket URL was found. Validate live streaming after reload. |
+| Intervals webhook / OAuth | If the second vhost shares the 443 mapping, register `https://intervals-webhook.err-hass.duckdns.org/webhooks/intervals/activity` and the exact `https://intervals-webhook.err-hass.duckdns.org/oauth/callback` in the Intervals app. Remove any `:8443` receiver override or set `INTERVALS_OAUTH_REDIRECT_URI` to that callback, restart the receiver, and restart any in-progress OAuth flow. Authorization and token exchange both use the setting. |
+| WebSocket / SSE | Open WebUI proxy Upgrade/Connection headers remain intact; browser-relative URLs use the current origin. MCP Streamable HTTP/SSE retains HTTP/1.1, disabled buffering and the existing timeout. Update externally configured absolute `wss://`/HTTPS URLs. Validate live streaming after reload. |
 | CORS / hosts | Origins include non-default ports. `https://host` and `https://host:8443` are different origins. No project-wide CORS middleware was found in the Python APIs; the SDK supplies CORS on its client-facing discovery/token/registration endpoints. MCP transport origin checks remain separate. Do not add permissive CORS as an OAuth workaround. Review external browser apps and container/HA origin policies separately. |
 | Cookies / sessions | Cookies are host/path scoped, not port scoped; this change alone does not require changing Domain, Path, Secure or SameSite. Browser storage and CORS are origin scoped, so users may need to sign in again. Reconnect MCP sessions after reauthorization. Cross-site OAuth/cookie settings still need live browser checks. |
-| HTTP redirects | The tracked vhosts have no port-80 redirect server. Audit the HA add-on's generated redirect config: an absolute redirect to `https://$host$request_uri` would lose 8443. Existing HTTPS-relative paths preserve it. HSTS does not discover a custom HTTPS port; share/bookmark the complete new URL. Do not assume portless URLs can redirect when external 443 is unavailable. |
-| TLS / renewal / DNS | Certificates validate DNS names, not TCP ports; the same certificate can serve 8443. DNS/DDNS records still contain addresses, not ports. Renewal configuration is outside this repo: verify DNS-01 credentials/jobs if used. HTTP-01 still needs public port 80; TLS-ALPN-01 needs public 443 and cannot be moved to 8443. Verify renewal and NGINX certificate reload independently. |
+| HTTP redirects | The tracked vhosts have no port-80 redirect server. Audit the HA add-on's generated redirect config and update external bookmarks and absolute redirects to the portless HTTPS origin. |
+| TLS / renewal / DNS | Certificates validate DNS names, not TCP ports; DNS/DDNS records contain addresses, not ports. Renewal configuration is outside this repo: verify DNS-01 credentials/jobs if used. HTTP-01 needs public port 80 and TLS-ALPN-01 needs public 443. Verify renewal and NGINX certificate reload independently. |
 | Containers / deployment | No Compose or Open WebUI container definition is tracked. Systemd units and scripts retain internal bind/upstream ports. Review active environment files, HA proxy includes, add-on settings, firewall/NAT rules, IPv6 reachability and external monitoring. `stack.sh check` and `check-mcp.py` default to local URLs and cannot prove public discovery; `MCP_CHECK_URL` can select the new public endpoint. |
 | Background work | The Pi worker polls Intervals/Supabase and sends email; Telegram uses polling, not a local inbound webhook. Weekly recap calls the local coach API. These do not depend on external 443. Broken Intervals webhooks can delay notifications until polling catches up, so verify both paths. Externally managed HA sleep-report REST commands and cron jobs are not tracked and require a host-side check. |
 | NTC / static assets | The handoff page and privacy policy are hosted on GitHub Pages; Nike deep links and Intervals workout links are independent of this origin. No update is needed. Historical planning documents may describe the old topology; use this deployment guide for current URLs. |
-
-The Training Coach changes are inside the `training-coach-agent` submodule.
-Deploy its changed files/revision as well as this repository; updating the
-parent alone will not publish uncommitted submodule changes.
 
 ### Deployment and verification
 
@@ -242,19 +227,23 @@ parent alone will not publish uncommitted submodule changes.
 2. Deploy the NGINX include to the Home Assistant add-on's configured include
    directory. Preserve upstream LAN addresses appropriate to the actual host.
    Validate the complete generated config with `nginx -t` inside that add-on,
-   then reload/restart it. Keep public 8443 mapped to internal 443.
+   then reload/restart it. If the Intervals vhost shares the mapping, deploy
+   `training-coach-agent/deploy/intervals-webhook.conf` too. Keep public 443
+   mapped to internal 443.
 3. Apply the separate Open WebUI, Home Assistant and Intervals app-setting
-   changes above where applicable. Do not rotate unrelated API/database
-   credentials solely because the port changed.
+   changes above where applicable. Update both `oauth_trusted_origins` and
+   `oauth_forward_origins` in the active tunnel profile, then restart the
+   tunnel after the bridge and public discovery are ready. Do not rotate
+   unrelated API/database credentials solely because the port changed.
 4. From outside the LAN, check these unauthenticated endpoints:
 
    ```bash
-   curl -sS -D - -o /dev/null https://webui.err-hass.duckdns.org:8443/mcp
-   curl --fail https://webui.err-hass.duckdns.org:8443/.well-known/oauth-protected-resource/mcp
-   curl --fail https://webui.err-hass.duckdns.org:8443/.well-known/oauth-authorization-server
+   curl -sS -D - -o /dev/null https://webui.err-hass.duckdns.org/mcp
+   curl --fail https://webui.err-hass.duckdns.org/.well-known/oauth-protected-resource/mcp
+   curl --fail https://webui.err-hass.duckdns.org/.well-known/oauth-authorization-server
    ```
 
-   `/mcp` must return 401 with the port-bearing metadata URL. The documents
+   `/mcp` must return 401 with the portless metadata URL. The documents
    must return 200 with the exact values above, not HTML, proxy redirects or
    a different issuer. A reachable 401 alone is insufficient.
 5. Recreate the remote connector, complete PKCE consent, list tools and run
@@ -264,12 +253,27 @@ parent alone will not publish uncommitted submodule changes.
 Repository tests cover discovery, registration, PKCE, refresh, resource
 binding, stale grants and configured Intervals callbacks. Live NGINX reload,
 container settings, TLS renewal and authenticated external integrations
-require deployment access. At the original audit time the public service still advertised
-the old URLs, the local bridge unit was inactive, no local containers were
-running, and the Docker daemon/NGINX binary were unavailable; no remote
-deployment or proxy reload was performed.
+require deployment access.
 
-### Deployment verified on December 19, 2026
+### Deployment status on December 22, 2026
+
+- Updated the Pi issuer, allowlists, tunnel profile and Intervals callback,
+  and deployed both proxy includes with forwarded port 443. Backups remain
+  on the respective hosts.
+- Corrected the Pi's stale DHCP DNS setting and synchronized its clock.
+  The bridge, Intervals receiver and activity worker are running and enabled
+  at boot, with user lingering enabled.
+- Public OAuth discovery and authenticated MCP tool listing work on 443.
+  Open WebUI loads and its WebSocket upgrades, but the desktop router and
+  Training Coach API services are stopped, so chat is not yet available.
+- The owner confirmed ChatGPT connected directly over HTTPS after fresh owner
+  authorization, and confirmed the Intervals webhook setup is ready.
+- Stopped and disabled `personal-agent-mcp-tunnel.service`; the direct ChatGPT
+  connection no longer needs it. Its profile and credentials remain private
+  on the Pi for rollback. The optional tunnel setup below is not required
+  for the current deployment.
+
+### Historical deployment on December 19, 2026 (port 8443)
 
 - Deployed the bridge fixes to the DietPi checkout, updated its private MCP
   issuer/origin/host settings, and restarted only the MCP bridge. Source,
@@ -310,8 +314,8 @@ The subsequent private-plugin tunnel deployment below succeeded.
 
 ## OpenAI Secure MCP Tunnel for a private plugin
 
-The corrected 8443 endpoint passes direct OAuth and MCP checks, but ChatGPT
-can still fail before making any HTTP request to it. The Home Assistant
+During the 8443 deployment, the endpoint passed direct OAuth and MCP checks,
+but ChatGPT could still fail before making any HTTP request to it. The Home Assistant
 add-on rejects TLS without SNI; reports of nonstandard-port discovery
 failures are not an official guarantee that ChatGPT supports only 443.
 For private plugins, OpenAI provides a supported outbound-only
@@ -345,11 +349,11 @@ It is not a route for public plugin submission or distribution.
    ```yaml
    mcp:
      oauth_trusted_origins:
-       - https://webui.err-hass.duckdns.org:8443
+       - https://webui.err-hass.duckdns.org
      startup_wait_timeout: 60s
    harpoon:
      oauth_forward_origins:
-       - https://webui.err-hass.duckdns.org:8443
+       - https://webui.err-hass.duckdns.org
    health:
      listen_addr: 127.0.0.1:8182
    ```
@@ -401,10 +405,10 @@ after expiry or lockout. View/edit these values privately.
 OAuth resource discovery can traverse the tunnel. The authorization server
 and public browser authorization endpoint are not automatically tunneled;
 check the actual registration/token routing and OAuth flow rather than
-assuming tunnel readiness proves login works. Preserve the existing public
-8443 configuration while validating the private route.
+assuming tunnel readiness proves login works. Keep the public 443 configuration
+available while validating the private route.
 
-### Tunnel deployment verified on December 19, 2026
+### Historical tunnel deployment on December 19, 2026 (port 8443)
 
 - Installed the verified official ARM64 client v0.0.23 and generated a
   `personal-agent` profile pointing to the existing Pi LAN MCP listener.
@@ -419,7 +423,7 @@ assuming tunnel readiness proves login works. Preserve the existing public
   expired or the resource changed. After using the configured MCP owner
   credentials, the operator confirmed authorization and a real tool call
   both succeeded in ChatGPT.
-- The public 8443 URLs remain configured for the separate OAuth browser/API
+- The public 8443 URLs were configured for the separate OAuth browser/API
   endpoints and Open WebUI. The direct ChatGPT pre-HTTP failure is not
   claimed to be fixed by the tunnel.
 - Removed the temporary query-free NGINX diagnostic logging, validated the
