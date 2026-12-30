@@ -47,6 +47,60 @@ class RunningLibraryToolTests(unittest.TestCase):
         self.client.create_events_bulk.assert_not_called()
         self.db.close.assert_called_once()
 
+    def test_search_omits_matches_without_valid_intervals_id(self):
+        self.client.get_workouts.return_value[1]["id"] = "../invalid"
+
+        self.assertEqual(plan_tools.search_running_workouts.invoke({"query": "RF5"}), [])
+
+    def test_details_returns_structure_and_reports_duration_discrepancy(self):
+        self.client.get_workout.return_value = {
+            "id": 2, "name": "RF05 Foundation", "type": "Run",
+            "moving_time": 180, "workout_doc": {
+                "duration": 180,
+                "steps": [
+                    {"duration": 60, "pace": 5},
+                    {"reps": 2, "steps": [{"duration": 30}]},
+                ],
+            },
+        }
+
+        result = plan_tools.get_running_workout_details.invoke({"intervals_workout_id": 2})
+
+        self.client.get_workout.assert_called_once_with("2")
+        self.assertEqual(result["fixed_steps_duration_seconds"], 120)
+        self.assertTrue(result["duration_discrepancy"])
+        self.assertEqual(result["steps"][0]["intensity_target_status"], "provided")
+        self.assertEqual(result["steps"][1]["steps"][0]["intensity_target_status"], "not_provided")
+        self.assertNotIn("intensity_target_status", result["workout_doc"]["steps"][0])
+
+    def test_details_keeps_open_ended_and_distance_durations_unknown(self):
+        for step in ({"distance": 1000, "duration": 300}, {"duration": 30, "until_lap_press": True}):
+            with self.subTest(step=step):
+                self.client.get_workout.return_value = {
+                    "id": 2, "type": "TrailRun", "workout_doc": {"steps": [step]},
+                }
+
+                result = plan_tools.get_running_workout_details.invoke({"intervals_workout_id": "2"})
+
+                self.assertIsNone(result["fixed_steps_duration_seconds"])
+                self.assertIsNone(result["duration_discrepancy"])
+
+    def test_details_rejects_invalid_id_and_malformed_responses(self):
+        result = plan_tools.get_running_workout_details.invoke({"intervals_workout_id": "../2"})
+        self.assertIn("error", result)
+        self.client.get_workout.assert_not_called()
+        for remote in ({"id": 3, "type": "Run"}, {"id": 2, "type": "Ride"},
+                       {"id": 2, "type": "Run", "workout_doc": {"steps": "invalid"}}):
+            with self.subTest(remote=remote):
+                self.client.get_workout.return_value = remote
+                result = plan_tools.get_running_workout_details.invoke({"intervals_workout_id": 2})
+                self.assertIn("error", result)
+
+    def test_details_reports_intervals_failures(self):
+        self.client.get_workout.side_effect = plan_tools.IntervalsAPIError("not found", status_code=404)
+        result = plan_tools.get_running_workout_details.invoke({"intervals_workout_id": 2})
+        self.assertIn("not found", result["error"])
+
     def test_schedule_preserves_library_structure_and_uses_requested_date(self):
         result = plan_tools.schedule_running_workout.invoke({
             "workout_uid": "run-rf5", "target_date": "2026-10-20",
@@ -134,7 +188,21 @@ class RunningLibraryToolTests(unittest.TestCase):
 
     def test_running_tools_are_exposed_to_chat_agent(self):
         self.assertIn(plan_tools.search_running_workouts, plan_tools.PLAN_TOOLS)
+        self.assertIn(plan_tools.get_running_workout_details, plan_tools.PLAN_TOOLS)
         self.assertIn(plan_tools.schedule_running_workout, plan_tools.PLAN_TOOLS)
+
+
+class IntervalsClientContractTests(unittest.TestCase):
+    def test_activity_message_uses_content_payload(self):
+        client = plan_tools.IntervalsClient(athlete_id="i123", api_key="test-key")
+        response = MagicMock()
+        response.content = b'{"id":"message-1"}'
+        response.json.return_value = {"id": "message-1"}
+        client._session.request = MagicMock(return_value=response)
+
+        client.post_activity_message("activity-123", "test note")
+
+        self.assertEqual(client._session.request.call_args.kwargs["json"], {"content": "test note"})
 
 
 class InjurySignalTests(unittest.TestCase):
@@ -200,6 +268,7 @@ class SyncPipelineHelperTests(unittest.TestCase):
         ]
         pipeline.db_conn = MagicMock()
         cursor = MagicMock()
+        cursor.fetchone.return_value = None
         context = MagicMock()
         context.__enter__.return_value = cursor
         pipeline.db_conn.cursor.return_value = context
@@ -214,13 +283,18 @@ class SyncPipelineHelperTests(unittest.TestCase):
             "/api/v1/athlete/i123/wellness",
             params={"oldest": "2026-10-01", "newest": "2026-10-08"},
         )
+        upserts = [
+            call.args[1] for call in cursor.execute.call_args_list
+            if "INSERT INTO daily_wellness" in call.args[0]
+        ]
+        self.assertEqual(len(upserts), 2)
         self.assertEqual(
-            cursor.execute.call_args_list[0].args[1],
-            (date.fromisoformat("2026-10-07"), 73.0, 8450, 49, 25200, 82, 45),
+            upserts[0],
+            (date.fromisoformat("2026-10-07"), 73.0, 8450, 49, 25200, 82, 45, True),
         )
         self.assertEqual(
-            cursor.execute.call_args_list[1].args[1],
-            (date.fromisoformat("2026-10-08"), None, 8600, 48, 23400, 75, 47),
+            upserts[1],
+            (date.fromisoformat("2026-10-08"), None, 8600, 48, 23400, 75, 47, True),
         )
         pipeline.db_conn.commit.assert_called_once()
 
@@ -480,13 +554,15 @@ class ActivityMemoryTests(unittest.TestCase):
         memory = SupabaseAgentMemory.__new__(SupabaseAgentMemory)
         memory.conn = MagicMock()
         cursor = MagicMock()
+        cursor.rowcount = 1
         cursor_context = MagicMock()
         cursor_context.__enter__.return_value = cursor
         memory._cursor = MagicMock(return_value=cursor_context)
 
         self.assertTrue(memory.set_pending_input(123, "i123", "2030-01-01T00:30:00Z"))
-        self.assertEqual(cursor.execute.call_args.args[1], (123, "i123", "2030-01-01T00:30:00Z"))
+        self.assertEqual(cursor.execute.call_args.args[1], (123, "i123", "2030-01-01T00:30:00Z", "i123"))
         self.assertIn("ON CONFLICT (chat_id) DO UPDATE", cursor.execute.call_args.args[0])
+        self.assertIn("status = 'awaiting_feedback'", cursor.execute.call_args.args[0])
 
     def test_get_pending_input_filters_expired_records(self):
         memory = SupabaseAgentMemory.__new__(SupabaseAgentMemory)

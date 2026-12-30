@@ -12,13 +12,43 @@ direct MCP tool calls.
 
 ## Local setup
 
+Use Python 3.13 and Git access to the repositories referenced by the
+submodules and requirements files. Without the nested `plan_generator`
+submodule, plan-related tools cannot be fully developed or verified. Before
+updating submodules in an existing checkout, inspect `git status --short` and
+`git submodule status --recursive` and preserve any local changes.
+
 ```bash
-cd /home/eloy/personal-agent
-python -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-cp .env.example .env
+git submodule update --init --recursive
+python3.13 -m venv .venv
+.venv/bin/python -m pip install -r requirements-dev.txt
+python3.13 -m venv training-coach-agent/.venv313
+training-coach-agent/.venv313/bin/python -m pip install \
+  -r training-coach-agent/requirements-dev.txt \
+  -r requirements-mcp.txt -r requirements-dev.txt
+test -e .env || cp .env.example .env
 ```
+
+The second environment supports the local services, which use
+`training-coach-agent/.venv313`; the first supports Personal Agent development.
+The full Training Coach dependency set includes PyTorch and needs substantial
+disk and temporary space. If pip exhausts a small `/tmp`, set `TMPDIR` to an
+existing directory with enough space before installing.
+
+The copied `.env` contains placeholders, not usable credentials. Supply only
+the values needed for your intended integrations locally; never commit them.
+In particular, the example database URIs must be replaced or removed before
+running code that opens a database connection. Training Coach documents its
+own configuration in its README; it does not provide an `.env` template.
+The following focused check does not need credentials or running services:
+
+```bash
+.venv/bin/python -m pytest -q tests/test_import_utils.py
+```
+
+Installing dependencies or running this check does not start the stack. The
+service commands below should be run only when the stack is intentionally
+needed. See the DietPi guide for the smaller MCP-only deployment environment.
 
 ## Run
 

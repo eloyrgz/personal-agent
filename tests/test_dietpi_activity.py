@@ -37,6 +37,7 @@ class DietPiActivityTests(unittest.TestCase):
             "id": "i123", "start_date_local": "2020-02-01T10:00:00"
         }
         pipeline.encoder = None
+        pipeline.generate_embeddings = False
         pipeline._store_activities = MagicMock()
         pipeline.sync_daily_wellness = MagicMock()
 

@@ -210,6 +210,8 @@ class McpBridgeAuthTests(unittest.TestCase):
         self.assertNotIn("search_training_logs", tools)
         self.assertIn("add_training_note", tools)
         self.assertEqual(set(tools["add_training_note"].parameters["properties"]), {"note", "note_date"})
+        self.assertIn("get_running_workout_details", tools)
+        self.assertEqual(set(tools["get_running_workout_details"].parameters["properties"]), {"intervals_workout_id"})
         self.assertIn("schedule_running_workout", tools)
         self.assertIn("search_ntc_workouts", tools)
         self.assertNotIn("ask_personal_agent", tools)
