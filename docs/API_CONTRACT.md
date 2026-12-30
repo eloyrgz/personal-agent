@@ -185,10 +185,16 @@ NTC tool modules:
   `compare_planned_vs_actual`, `analyze_activity`, `log_rpe`,
   `get_medical_background`.
 - **Plan management:** `search_running_workouts`,
-  `schedule_running_workout`, `list_blueprints`, `generate_training_plan`,
+  `get_running_workout_details`, `schedule_running_workout`, `list_blueprints`, `generate_training_plan`,
   `list_plans`, `get_plan_summary`, `push_plan_to_intervals`, `delete_plan`.
 - **NTC workouts:** `search_ntc_workouts`, `schedule_ntc_workout`,
   `suggest_ntc_workout`.
+
+`get_running_workout_details` takes the `intervals_workout_id` from
+`search_running_workouts` and retrieves the running workout's structured
+Intervals.icu steps. Durations are in seconds; missing targets are marked,
+fixed-step duration is unknown for open-ended or distance-based steps, and
+disagreements between available duration values are reported.
 
 `query_wellness` reads Supabase wellness data directly without an LLM call. It
 requires inclusive `start_date` and `end_date` values in `YYYY-MM-DD` format;

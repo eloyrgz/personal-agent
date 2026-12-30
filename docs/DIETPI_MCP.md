@@ -76,8 +76,8 @@ python3 -m venv .venv-mcp
 .venv-mcp/bin/python -m pip install -r requirements-mcp.txt
 ```
 
-The plan-generator submodule is private; the Pi needs authorized Git access to
-clone it. Local, uncommitted deployment changes are not included in a clone.
+The Pi needs Git access to clone the plan-generator submodule. Local,
+uncommitted deployment changes are not included in a clone.
 
 Create a private configuration file outside the repository:
 
@@ -455,7 +455,7 @@ For a LAN-only listener, set `MCP_CHECK_URL` to
 
 Pull repository and submodule updates, install any changed
 `requirements-mcp.txt`, then restart the bridge. These commands require a
-clean checkout and Git access to the private submodule; they do not update
+clean checkout and Git access to the submodules; they do not update
 files copied from a local working tree or a submodule archive:
 
 ```bash
